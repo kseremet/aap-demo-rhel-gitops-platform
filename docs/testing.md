@@ -9,6 +9,7 @@ the EE incident-to-PR path is confirmed, while the maintainer-feedback loop is p
 
 | Component | Status | Last tested | Notes |
 |---|---|---|---|
+| Shared CrewAI LVM diagnostic | Partial | 2026-11-29 | Both investigators share the fixed, gatekeeper-approved VG/LV/PV tool. Fifty-three focused checks, EE syntax and production-profile lint pass. Live EE job 6491 and VM verification each exercised both production model clients and consumed real VG capacity; both Phoenix traces contain 27 spans, two production LVM tool calls and no errors. VM runtime reapply: 0 changes. Full capacity scenario remains pending. |
 | CrewAI VM runtime | Partial | 2026-11-27 | Both scripts use gpt-6-luna with the Responses API. The shared verifier passed for both production LLM factories, each executing a real repository tool and consuming its receipt. Existing credentials, provider, endpoint, MCP settings and package versions were preserved. |
 | CrewAI incident and PR-review job templates | Partial | 2026-11-27 | User confirmed EE incident job 6481 created PR #9. Primary JTs 87/88 and verifier 101 now select responses through CasC. Independent VM fallbacks 99/100 retain their SSH credential and default EE. Maintainer-feedback execution remains pending. |
 | EDA GitHub routing | Partial | 2026-11-27 | User confirmed redelivering issues.opened produced PR #9 through the EE. EDA was re-enabled by CasC. Feedback payload regression checks and loop guards pass; a real maintainer-feedback run remains pending. |
@@ -167,6 +168,39 @@ the EE incident-to-PR path is confirmed, while the maintainer-feedback loop is p
   their original SHA-256 checksums.
 - No managed-host configuration change, new investigation, PR publication,
   package upgrade or CrewAI containerization was performed during cleanup.
+
+## Shared LVM diagnostic validation (2026-11-29)
+
+- Published runtime revision `c539c6a` on the existing
+  `codex/crewai-ee-cutover-20261127` deployment branch. AAP project 82 synced
+  that exact revision. Targeted CasC reconciled JTs 87/88/101 (18 ok, 3 changed,
+  zero failures); independent VM fallback JTs 99/100 retained their existing
+  playbooks, machine credential and general-purpose EE.
+- Both incident and feedback investigators now use the same fixed read-only
+  LVM diagnostic. It checks the configured alias before contacting MCP, keeps
+  validation/execution in one session, requires explicit no-confirmation
+  approval and accepts only complete, consistent LVM JSON. Generic diagnostic
+  calls cannot access script tools. No managed-host write or publication tool
+  was available in verification.
+- On web-01, the report mapped `/dev/vg_data/lv_data` (2,147,483,648 bytes) to
+  `vg_data`, with 3,217,031,168 free bytes / 767 free extents. These are observed
+  metadata values, not a proposed expansion size or evidence of filesystem
+  pressure. No filler, resize, issue or PR was created.
+- EE verification job **6491** succeeded in 35.547 seconds as UID 1000950000
+  using the existing image. Both production Responses API factories executed
+  and consumed real repository and LVM tools. EE Phoenix trace:
+  `aa1bbb071b9970f797c0b7a4b6e56701`.
+- The retained VM passed the identical verifier and both model/tool checks.
+  VM Phoenix trace: `2efea7e286061bc6c21baed83299196c`. Each trace contains
+  27 spans, two successful production LVM tool executions, native `Response`
+  spans and no error or ChatCompletion spans. Runtime reapply changed no VM
+  resources (12 ok); the local dynamic-host registration reports one change.
+- Local validation: 53 focused tests, EE syntax check, production-profile
+  offline Ansible lint (14 files) and whitespace checks passed. Original
+  inventory/fact file hashes, checkout and Git index were preserved.
+- The capacity alert → issue → CrewAI PR → feedback → merge → verification
+  rehearsal is still pending. Diagnostic readiness alone does not validate
+  the final proposal, storage apply, monitoring ingress or main-push route.
 
 ## Open issues
 
