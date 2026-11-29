@@ -171,8 +171,9 @@ def run_review(event):
             "Linux MCP only for evidence. Never modify a host or create a second PR."
         ),
         tools=[read_pull_request_context, list_state_files, search_state_files, read_state_file,
-               initial_agent.discover_linux_tools, call_linux_read_tool],
+               initial_agent.discover_linux_tools, call_linux_read_tool, initial_agent.inspect_lvm_capacity],
         llm=_llm(),
+        cache=False,
         verbose=crew_verbose(),
     )
     implementer = Agent(
@@ -203,7 +204,11 @@ def run_review(event):
             "MCP diagnostics when the feedback requires new evidence. List the repository "
             "root and search for relevant variables to discover real filenames before reading "
             "policy. The local checkout is the base policy; use the PR context and diff for "
-            "the proposed branch changes. Do not assume a guessed filename must exist."
+            "the proposed branch changes. Do not assume a guessed filename must exist. "
+            "For storage feedback, call Inspect LVM capacity for fresh VG/LV/PV evidence; "
+            "combine with mount/block-device diagnostics. Never infer VG free space from df. "
+            "Check thin pools, snapshots and VG headroom before proposing a bounded expansion "
+            "through the existing storage role. Failed diagnostics are missing evidence, not zero capacity."
         ),
         expected_output="Feedback interpretation, evidence, and a precise revision plan or no-action decision.",
         agent=investigator,
@@ -228,6 +233,7 @@ def run_review(event):
         agents=[investigator, implementer, reporter],
         tasks=[investigate, revise, report],
         process=Process.sequential,
+        cache=False,
         verbose=crew_verbose(),
     )
     with trace_run("pr-review", REVIEW_RUN_ID):

@@ -43,6 +43,12 @@
         ai_control_app_path: "{{ _crewai_workdir.path }}"
       loop: [incident_agent.py, pr_review_agent.py]
 
+    - name: Copy the shared fixed LVM diagnostic helper from the project
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../roles/ai_control/files/crewai_lvm.py"
+        dest: "{{ _crewai_workdir.path }}/crewai_lvm.py"
+        mode: "0600"
+
     - name: Copy the shared tracing helper from the project
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../roles/ai_control/files/crewai_tracing.py"
@@ -112,6 +118,7 @@
         HOME: "{{ _crewai_workdir.path }}"
         XDG_CACHE_HOME: "{{ _crewai_workdir.path }}/.cache"
         AI_MCP_MODE: container
+        AI_DIAGNOSTIC_HOSTS: "{{ demo_ai_diagnostic_hosts | default(['web-01', 'web-02', 'db-01', 'app-01']) | join(',') }}"
         LINUX_MCP_URL: "{{ demo_ai_mcp_url }}"
         STATE_REPO_URL: "{{ demo_state_scm_url }}"
         STATE_REPO_BRANCH: "{{ demo_state_scm_branch | default('main') }}"

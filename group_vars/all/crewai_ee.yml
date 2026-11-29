@@ -50,6 +50,8 @@ crewai_ee_job_settings:
   demo_ai_llm_model: "{{ demo_ai_llm_model | default('gpt-6-luna') }}"
   demo_ai_llm_api: "{{ demo_ai_llm_api | default('responses') }}"
   demo_ai_llm_base_url: "{{ demo_ai_llm_base_url | default('https://api.openai.com/v1') }}"
+  # Same host allowlist for the incident and maintainer-feedback investigators.
+  demo_ai_diagnostic_hosts: "{{ demo_ai_diagnostic_hosts | default(['web-01', 'web-02', 'db-01', 'app-01']) }}"
   demo_ai_mcp_url: "{{ demo_ai_mcp_url | default('http://linux-mcp-server.' ~ openshift_vm_namespace ~ '.svc:8000/mcp') }}"
   demo_ai_github_api_url: "{{ demo_ai_github_api_url | default('https://api.github.com') }}"
   demo_ai_pr_branch_prefix: "{{ demo_ai_pr_branch_prefix | default('aiops/') }}"

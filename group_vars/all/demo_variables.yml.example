@@ -71,3 +71,6 @@ demo_eda_controller_credential_name: EDA Controller Access
 demo_eda_decision_environment_name: default-de
 demo_eda_webhook_port: 5000
 demo_eda_incident_label: ai-investigate
+
+# Fleet aliases permitted by the fixed CrewAI LVM diagnostic.
+demo_ai_diagnostic_hosts: [web-01, web-02, db-01, app-01]

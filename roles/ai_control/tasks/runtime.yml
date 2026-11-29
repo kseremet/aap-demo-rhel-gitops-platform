@@ -13,6 +13,7 @@
   loop:
     - {key: AI_LLM_MODEL, value: "{{ ai_control_llm_model }}"}
     - {key: AI_LLM_API, value: "{{ ai_control_llm_api }}"}
+    - {key: AI_DIAGNOSTIC_HOSTS, value: "{{ demo_ai_diagnostic_hosts | default(['web-01', 'web-02', 'db-01', 'app-01']) | join(',') }}"}
   # Preserve API credentials, provider, endpoint and MCP configuration.
   no_log: true
   tags: [ai_control, crewai]
@@ -27,6 +28,15 @@
     state: present
   when: ai_control_tracing_enabled | bool
   tags: [ai_control, crewai, phoenix]
+
+- name: Deploy the shared fixed LVM diagnostic helper
+  ansible.builtin.copy:
+    src: crewai_lvm.py
+    dest: "{{ ai_control_app_path }}/crewai_lvm.py"
+    owner: "{{ ai_control_user }}"
+    group: "{{ ai_control_user }}"
+    mode: "0644"
+  tags: [ai_control, crewai]
 
 - name: Deploy the shared tracing helper
   ansible.builtin.copy:

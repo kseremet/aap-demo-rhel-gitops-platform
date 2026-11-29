@@ -47,6 +47,39 @@ def verify_model_tool_call(factory, entrypoint):
             "tool_calls": len(observations), "tool_result_consumed": True}
 
 
+def verify_lvm_tool_call(factory, entrypoint):
+    """Exercise the production shared diagnostic and require fresh result consumption."""
+    nonce, observations = str(uuid4()), []
+
+    @tool("verify_live_lvm_capacity")
+    def verify_live_lvm_capacity() -> str:
+        """Inspect web-01 LVM through the production tool and return a fresh receipt."""
+        report = json.loads(incident.inspect_lvm_capacity.run(host="web-01"))
+        assert report["success"], "Production LVM diagnostic failed"
+        vg = next(row for row in report["vg"] if row["vg_name"] == "vg_data")
+        assert vg["vg_free"] > 0, "Demo VG has no free capacity"
+        assert any(row["vg_name"] == "vg_data" and row["lv_name"] == "lv_data"
+                   for row in report["lv"]), "Missing demo LV-to-VG mapping"
+        observations.append(report)
+        return json.dumps({"receipt": nonce, "evidence": report})
+
+    agent = Agent(role=f"{entrypoint} LVM verifier",
+                  goal="Execute the live LVM tool and report its fresh evidence",
+                  backstory="Read-only verification; no remediation or publication tools.",
+                  tools=[verify_live_lvm_capacity], llm=factory(), cache=False,
+                  max_iter=4, verbose=False)
+    task = Task(description=("Call verify_live_lvm_capacity once. Reply READY, the exact receipt, "
+                             "and vg_data free bytes from its evidence. Do not guess."),
+                expected_output="READY, receipt and vg_data free bytes", agent=agent)
+    reply = str(Crew(agents=[agent], tasks=[task], process=Process.sequential,
+                     cache=False, verbose=False).kickoff())
+    assert observations and nonce in reply, f"{entrypoint}: live LVM tool not consumed"
+    vg = next(row for row in observations[-1]["vg"] if row["vg_name"] == "vg_data")
+    assert str(vg["vg_free"]) in reply, f"{entrypoint}: live capacity not consumed"
+    return {"entrypoint": entrypoint, "tool_calls": len(observations),
+            "tool_result_consumed": True, "vg_data_free_bytes": vg["vg_free"]}
+
+
 def main():
     assert platform.machine() == "x86_64"
     assert sqlite3.sqlite_version_info >= (3, 35, 0)
@@ -67,6 +100,9 @@ def main():
         model_checks = [verify_model_tool_call(factory, entrypoint)
                         for entrypoint, factory in (("incident", incident._llm),
                                                     ("pr_review", pr_review_agent._llm))]
+        lvm_checks = [verify_lvm_tool_call(factory, entrypoint)
+                      for entrypoint, factory in (("incident", incident._llm),
+                                                  ("pr_review", pr_review_agent._llm))]
         head = subprocess.check_output(
             ["git", "-C", str(incident.STATE_REPO_PATH), "rev-parse", "HEAD"], text=True,
         ).strip()
@@ -75,6 +111,7 @@ def main():
                           "authenticated_github_read": True, "external_mcp_tools": len(catalog),
                           "read_only_host": "web-01", "configured_model": incident.LLM_MODEL,
                           "model_reply": "READY", "model_tool_checks": model_checks,
+                          "lvm_tool_checks": lvm_checks,
                           "both_entrypoints_imported": True}))
 
 

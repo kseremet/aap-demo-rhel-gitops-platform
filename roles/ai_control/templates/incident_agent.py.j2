@@ -24,6 +24,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 from crewai_tracing import crew_verbose, trace_run
+from crewai_lvm import DEFAULT_HOSTS, SCRIPT_TOOLS, inspect_lvm
 
 
 load_dotenv("{{ ai_control_app_path }}/.env")
@@ -48,6 +49,7 @@ LLM_BASE_URL = os.environ.get("AI_LLM_BASE_URL", "https://api.openai.com/v1")
 LLM_API_KEY = os.environ.get("AI_LLM_API_KEY", "")
 AGENT_RUN_ID = str(uuid4())
 INCIDENT_PROBLEM = ""
+DIAGNOSTIC_HOSTS = tuple(os.environ.get("AI_DIAGNOSTIC_HOSTS", ",".join(DEFAULT_HOSTS)).split(","))
 
 
 def _text(result):
@@ -102,7 +104,7 @@ def discover_linux_tools() -> str:
     return json.dumps(
         [
             {"name": tool.name, "description": tool.description, "inputSchema": tool.inputSchema}
-            for tool in mcp_client.tools()
+            for tool in mcp_client.tools() if tool.name not in SCRIPT_TOOLS
         ],
         indent=2,
     )
@@ -119,7 +121,7 @@ def call_linux_read_tool(tool_name: str, arguments_json: str) -> str:
         r"(write|delete|remove|create|install|uninstall|change|set_|execute|run_command|restart|stop|start)",
         re.IGNORECASE,
     )
-    if denied.search(tool_name):
+    if denied.search(tool_name) or tool_name in SCRIPT_TOOLS:
         return "REFUSED: tool is not in the read-only diagnostic allowlist"
     available = {item.name for item in mcp_client.tools()}
     if tool_name not in available:
@@ -130,6 +132,22 @@ def call_linux_read_tool(tool_name: str, arguments_json: str) -> str:
         return _text(result)
     except (json.JSONDecodeError, TypeError, ValueError) as exc:
         return f"Invalid tool arguments: {exc}"
+
+
+@tool("Inspect LVM capacity")
+def inspect_lvm_capacity(host: str) -> str:
+    """Read VG free bytes, LV-to-VG mappings and PV sizes for a fleet alias.
+
+    Uses a fixed gatekeeper-approved diagnostic. No command or size is accepted.
+    Combine with disk usage and block-device tools to identify the filesystem.
+    A failed report is not evidence of zero free capacity or absence of LVM.
+    """
+    try:
+        return json.dumps(inspect_lvm(mcp_client._session, host, DIAGNOSTIC_HOSTS))
+    except Exception:
+        # Do not leak validation tokens, transport credentials or provider errors.
+        return json.dumps({"success": False, "host": host,
+                           "error": "LVM evidence unavailable: diagnostic validation or execution failed. Do not infer capacity."})
 
 
 def _state_path(relative_path):
@@ -366,8 +384,9 @@ def run(problem):
             "You investigate Linux incidents carefully. Discover tools first, use only "
             "read-only tools, identify the target host, and never modify a host."
         ),
-        tools=[discover_linux_tools, call_linux_read_tool, list_state_files, search_state_files, read_state_file],
+        tools=[discover_linux_tools, call_linux_read_tool, inspect_lvm_capacity, list_state_files, search_state_files, read_state_file],
         llm=_llm(),
+        cache=False,
         verbose=crew_verbose(),
     )
     analyst = Agent(
@@ -410,6 +429,12 @@ def run(problem):
             "to establish scope and precedence. Do not guess filenames or treat a failed "
             "guess as missing policy. Distinguish active YAML from commented examples. "
             "Investigate the reported subsystem; do not assume every incident is a kernel issue. "
+            "For filesystem capacity, call Inspect LVM capacity on the target alias and "
+            "combine it with disk usage and block devices to map the mount to its LV/VG. "
+            "Never infer VG free capacity from filesystem free space. Check thin pools and snapshots. "
+            "Propose an evidence-backed, bounded expansion through the existing storage role when appropriate; "
+            "preserve other LVs, reserve VG headroom, explain the chosen size and maintenance risks. "
+            "A failed diagnostic requires more evidence, never a guessed capacity. "
             "Do not modify anything."
         ),
         expected_output="Evidence with host, tool names, observed values, and relevant state files.",
@@ -449,6 +474,7 @@ def run(problem):
         agents=[investigator, analyst, pr_author, reporter],
         tasks=[investigate, analyze, propose, report],
         process=Process.sequential,
+        cache=False,
         verbose=crew_verbose(),
     )
     with trace_run("incident-investigation", AGENT_RUN_ID):
