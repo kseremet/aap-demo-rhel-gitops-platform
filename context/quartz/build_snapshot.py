@@ -13,6 +13,9 @@ from pathlib import Path
 def stage_page(path, data):
     """Split unusually large generated reference pages at module headings."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    # Some generated collection descriptions include this invalid CSS declaration.
+    # Quartz's JSX renderer requires valid inline CSS. Preserve the source bytes separately.
+    data = data.replace(b'style="list-style-type,square"', b'style="list-style-type: square"')
     if len(data) <= 256 * 1024:
         path.write_bytes(data)
         return False
