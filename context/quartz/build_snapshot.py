@@ -4,9 +4,49 @@ import argparse
 import gzip
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
+
+
+def stage_page(path, data):
+    """Split unusually large generated reference pages at module headings."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if len(data) <= 256 * 1024:
+        path.write_bytes(data)
+        return False
+
+    markdown = data.decode("utf-8")
+    sections = re.split(r"(?m)(?=^#{2,3} )", markdown)
+    parts = []
+    part, size = [], 0
+    for section in sections[1:]:
+        section_size = len(section.encode("utf-8"))
+        if part and size + section_size > 256 * 1024:
+            parts.append(part)
+            part, size = [], 0
+        part.append(section)
+        size += section_size
+    if part:
+        parts.append(part)
+    if not parts:
+        path.write_bytes(data)
+        return False
+
+    title = markdown.splitlines()[0].removeprefix("# ")
+    links = []
+    for number, part in enumerate(parts, 1):
+        destination = path.with_name(f"{path.stem}--part-{number:02}.md")
+        heading = part[0].splitlines()[0].lstrip("# ")
+        destination.write_text(
+            f"# {title} · Part {number}\n\n[[{path.stem}|Collection overview]]\n\n"
+            + "".join(part), encoding="utf-8"
+        )
+        links.append(f"- [[{destination.stem}|Part {number} · {heading}]]")
+    path.write_text(sections[0] + "\n## Reference sections\n\n" + "\n".join(links) + "\n",
+                    encoding="utf-8")
+    return True
 
 
 def build_snapshot(wiki, quartz, context, service_host):
@@ -28,11 +68,11 @@ def build_snapshot(wiki, quartz, context, service_host):
     # Stage only rendered wiki and collection sources. Custom imports and ingest state
     # stay in the authoring checkout. Keep the Markdown bytes for exact YAML examples.
     digest = hashlib.sha256()
+    split_pages = set()
     for path, data in pages.items():
         digest.update(path.as_posix().encode() + b"\0" + hashlib.sha256(data).digest())
-        destination = content / path
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(data)
+        if stage_page(content / path, data):
+            split_pages.add(path)
     snapshot = digest.hexdigest()[:20]
 
     config = quartz / "quartz.config.ts"
@@ -59,18 +99,23 @@ def build_snapshot(wiki, quartz, context, service_host):
     # Verify that the URL-to-Markdown mapping agrees with the pinned Quartz
     # build before publishing a snapshot. The site also uses its own JSON for search.
     index = json.loads((public / "static/contentIndex.json").read_bytes())
+    catalog = {}
     reference = public / "reference" / snapshot
     for path, data in pages.items():
         page_id = path.with_suffix("").as_posix()
         if page_id not in index:
             raise ValueError(f"Quartz did not index {page_id}")
+        catalog[page_id] = {
+            "title": index[page_id]["title"],
+            "content": data.decode("utf-8") if path in split_pages else index[page_id]["content"],
+        }
         destination = reference / "pages" / path
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(data)
 
     with (reference / "catalog.json.gz").open("wb") as stream:
         with gzip.GzipFile(fileobj=stream, mode="wb", mtime=0) as compressed:
-            compressed.write(json.dumps(index, ensure_ascii=False, separators=(",", ":")).encode())
+            compressed.write(json.dumps(catalog, ensure_ascii=False, separators=(",", ":")).encode())
     (reference.parent / "snapshot.json").write_text(json.dumps({"snapshot": snapshot}))
 
     # Keep the OpenShift binary build context limited to the serving image inputs.

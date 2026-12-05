@@ -13,7 +13,7 @@ PAGE_ID = re.compile(r"(?:[\w.-]+/)*[\w.-]+", re.ASCII)
 HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 TERM = re.compile(r"[\w.-]+", re.ASCII)
 MAX_CATALOG = 96 * 1024 * 1024
-MAX_PAGE = 2 * 1024 * 1024
+MAX_PAGE = 16 * 1024 * 1024
 MAX_SECTION = 6500
 
 

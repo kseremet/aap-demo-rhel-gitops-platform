@@ -3,7 +3,8 @@
 Use the generated wiki directory from the separate workbench wiki checkout. The
 build publishes Markdown under `wiki/` and `collections/`. Keep intake material
 in `custom/` until it has been ingested and reviewed. Each release has a snapshot
-ID derived from the published Markdown.
+ID derived from the published Markdown. Large collection references appear in
+linked sections in the browser. The agent tools read the original Markdown.
 
 ## Publish from the Mac
 
