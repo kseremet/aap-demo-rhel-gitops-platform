@@ -27,7 +27,7 @@
           or (event.payload.issue.labels[4] is defined
            and event.payload.issue.labels[4].name == vars.github_incident_label)
         )
-      action:
+      action: &investigate_issue
         run_job_template:
           name: JT - AI Incident Investigation
           organization: "{{ github_aap_organization }}"
@@ -42,6 +42,18 @@
                 Source issue: {{ event.payload.issue.html_url }}
                 Do not modify the host directly. Propose remediation through a
                 GitOps pull request.
+
+    # AO opens its issues without a label and puts the episode marker on line one.
+    # Check the label added by this event so adding another label cannot rerun CrewAI.
+    - name: Launch AI investigation when an AO alert issue is labeled
+      condition: >-
+        event.payload.action == "labeled"
+        and event.payload.issue is defined
+        and event.payload.label is defined
+        and event.payload.label.name == vars.github_incident_label
+        and event.payload.issue.body is defined
+        and event.payload.issue.body is match("^<!-- rhel-alert-episode:[0-9a-f]{64} -->")
+      action: *investigate_issue
 
     - name: Launch AI PR review for requested changes
       condition: >-
