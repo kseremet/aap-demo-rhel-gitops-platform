@@ -171,7 +171,8 @@ def run_review(event):
             "Linux MCP only for evidence. Never modify a host or create a second PR."
         ),
         tools=[read_pull_request_context, list_state_files, search_state_files, read_state_file,
-               initial_agent.discover_linux_tools, call_linux_read_tool, initial_agent.inspect_lvm_capacity],
+               *initial_agent.WIKI_TOOLS, initial_agent.discover_linux_tools, call_linux_read_tool,
+               initial_agent.inspect_lvm_capacity],
         llm=_llm(),
         cache=False,
         verbose=crew_verbose(),
@@ -184,7 +185,7 @@ def run_review(event):
             "new state roles or files when justified, but never modify managed hosts directly."
         ),
         tools=[read_pull_request_context, list_state_files, search_state_files, read_state_file,
-               update_pull_request_file, comment_on_pull_request],
+               update_pull_request_file, comment_on_pull_request, *initial_agent.WIKI_TOOLS],
         llm=_llm(),
         verbose=crew_verbose(),
     )
@@ -209,6 +210,7 @@ def run_review(event):
             "combine with mount/block-device diagnostics. Never infer VG free space from df. "
             "Check thin pools, snapshots and VG headroom before proposing a bounded expansion "
             "through the existing storage role. Failed diagnostics are missing evidence, not zero capacity."
+            + initial_agent.WIKI_GUIDANCE
         ),
         expected_output="Feedback interpretation, evidence, and a precise revision plan or no-action decision.",
         agent=investigator,
@@ -218,6 +220,7 @@ def run_review(event):
             "Apply the agreed revision to the existing PR branch only when warranted. Read "
             "the current PR files first, preserve unrelated content, and then post a concise "
             "summary comment. If no change is warranted, explain why in the summary comment."
+            + initial_agent.WIKI_GUIDANCE
         ),
         expected_output="Changed files and commit summary, or a no-change explanation.",
         agent=implementer,

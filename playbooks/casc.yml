@@ -2,6 +2,10 @@
 # Apply Controller/EDA configuration and reconcile the deployed CrewAI scripts.
 # Initial VM/package setup stays separate; runtime updates reconcile the shared
 # model and API while preserving credentials, core packages, checkout and external MCP.
+- name: Publish the optional Quartz reference wiki before exposing it to agents
+  ansible.builtin.import_playbook: setup/configure_quartz.yml
+  when: demo_quartz_enabled | default(false) | bool
+
 - name: Configure the RHEL GitOps AAP and CrewAI event path
   ansible.builtin.import_playbook: aap_config.yml
 

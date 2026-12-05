@@ -1,0 +1,150 @@
+---
+# Publish the generated wiki as a private Quartz site. Node builds the static
+# files locally. The selected OpenShift context packages them on an amd64 worker.
+- name: Publish the internal RHEL GitOps reference wiki
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tags: [quartz]
+  vars_files:
+    - ../../group_vars/all/demo_variables.yml
+  vars:
+    quartz_revision: 4923affa7722dfc751f1074348e6dad214fe0c08  # Quartz v4.5.2
+    quartz_name: rhel-gitops-wiki
+    quartz_service_host: "{{ quartz_name }}.{{ openshift_vm_namespace }}.svc.cluster.local:8080"
+    quartz_context_files: "{{ playbook_dir }}/../../context/quartz"
+    quartz_npm_command: "{{ demo_quartz_npm_command | default(['npm']) }}"
+    quartz_oc_command: [oc, --namespace, "{{ openshift_vm_namespace }}"]
+  tasks:
+    - name: Require a generated wiki snapshot when publishing
+      ansible.builtin.assert:
+        that:
+          - demo_quartz_wiki_path | default('') is match('^/')
+        fail_msg: Set demo_quartz_wiki_path to the absolute generated wiki directory.
+
+    - name: Verify the active OpenShift API before publishing
+      ansible.builtin.command:
+        argv: "{{ quartz_oc_command + ['whoami', '--show-server'] }}"
+      register: _quartz_server
+      changed_when: false
+      check_mode: false
+
+    - name: Require the configured demo cluster
+      ansible.builtin.assert:
+        that:
+          - _quartz_server.stdout == openshift_api_url
+        fail_msg: Select the OpenShift context for openshift_api_url before publishing Quartz.
+
+    - name: Build and publish a versioned Quartz snapshot
+      when: not ansible_check_mode
+      block:
+        - name: Create a temporary Quartz build workspace
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: rhel-gitops-quartz-
+          register: _quartz_work
+
+        # A pinned upstream commit and npm lockfile keep the builder reproducible.
+        - name: Check out the pinned Quartz release on the Mac
+          ansible.builtin.git:
+            repo: https://github.com/jackyzha0/quartz.git
+            version: v4.5.2
+            depth: 1
+            dest: "{{ _quartz_work.path }}/quartz"
+          register: _quartz_checkout
+
+        - name: Require the reviewed Quartz revision
+          ansible.builtin.assert:
+            that: _quartz_checkout.after == quartz_revision
+
+        - name: Install the locked Quartz build dependencies
+          ansible.builtin.command:
+            argv: "{{ quartz_npm_command + ['ci', '--no-audit', '--no-fund'] }}"
+            chdir: "{{ _quartz_work.path }}/quartz"
+          changed_when: true
+
+        - name: Build the browser site and the agent reference data locally
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_playbook_python }}"
+              - "{{ quartz_context_files }}/build_snapshot.py"
+              - --wiki
+              - "{{ demo_quartz_wiki_path }}"
+              - --quartz
+              - "{{ _quartz_work.path }}/quartz"
+              - --context
+              - "{{ _quartz_work.path }}/image"
+              - --service-host
+              - "{{ quartz_service_host }}"
+          changed_when: true
+
+        - name: Read the snapshot identifier from the generated site
+          ansible.builtin.slurp:
+            src: "{{ _quartz_work.path }}/image/public/reference/snapshot.json"
+          register: _quartz_metadata
+
+        # Build once per wiki snapshot and serving configuration. Deploy by digest.
+        - name: Derive an image tag for this complete build input
+          ansible.builtin.set_fact:
+            quartz_image_tag: >-
+              {{ (( _quartz_metadata.content | b64decode )
+                  ~ quartz_revision ~ quartz_service_host
+                  ~ lookup('ansible.builtin.file', quartz_context_files ~ '/Containerfile')
+                  ~ lookup('ansible.builtin.file', quartz_context_files ~ '/nginx.conf')
+                  ~ lookup('ansible.builtin.file', quartz_context_files ~ '/build_snapshot.py'))
+                 | hash('sha256') | truncate(24, true, '') }}
+
+        - name: Reconcile the Quartz ImageStream and binary BuildConfig
+          ansible.builtin.command:
+            argv: "{{ quartz_oc_command + ['apply', '-f', '-'] }}"
+            stdin: "{{ lookup('ansible.builtin.template', '../templates/quartz_build.yml.j2') }}"
+          register: _quartz_build_config
+          changed_when: _quartz_build_config.stdout is search('created|configured')
+
+        - name: Look up any existing image for the computed build
+          ansible.builtin.command:
+            argv: "{{ quartz_oc_command + ['get', 'istag', quartz_name ~ ':' ~ quartz_image_tag,
+                     '--ignore-not-found', '-o', 'jsonpath={.image.metadata.name}'] }}"
+          register: _quartz_existing_image
+          changed_when: false
+
+        - name: Build the serving image on OpenShift
+          ansible.builtin.command:
+            argv: "{{ quartz_oc_command + ['start-build', quartz_name,
+                     '--from-dir=' ~ _quartz_work.path ~ '/image', '--follow', '--wait'] }}"
+          when: not _quartz_existing_image.stdout
+          changed_when: true
+
+        - name: Resolve the published image digest
+          ansible.builtin.command:
+            argv: "{{ quartz_oc_command + ['get', 'istag', quartz_name ~ ':' ~ quartz_image_tag,
+                     '-o', 'jsonpath={.image.metadata.name}'] }}"
+          register: _quartz_image
+          changed_when: false
+          failed_when: _quartz_image.rc != 0 or _quartz_image.stdout is not match('^sha256:[a-f0-9]{64}$')
+
+        - name: Deploy the Quartz image and internal Service
+          ansible.builtin.command:
+            argv: "{{ quartz_oc_command + ['apply', '-f', '-'] }}"
+            stdin: "{{ lookup('ansible.builtin.template', '../templates/quartz_service.yml.j2') }}"
+          vars:
+            quartz_image: >-
+              image-registry.openshift-image-registry.svc:5000/{{ openshift_vm_namespace }}/{{ quartz_name }}@{{ _quartz_image.stdout }}
+          register: _quartz_deployment
+          changed_when: _quartz_deployment.stdout is search('created|configured')
+
+        - name: Wait for the Quartz Service backend to be ready
+          ansible.builtin.command:
+            argv: "{{ quartz_oc_command + ['rollout', 'status', 'deployment/' ~ quartz_name, '--timeout=180s'] }}"
+          changed_when: false
+
+        - name: Report the internal browser and agent URL
+          ansible.builtin.debug:
+            msg: "Quartz is available at http://{{ quartz_service_host }}/"
+
+      always:
+        - name: Remove the temporary build workspace
+          ansible.builtin.file:
+            path: "{{ _quartz_work.path }}"
+            state: absent
+          when: _quartz_work.path is defined

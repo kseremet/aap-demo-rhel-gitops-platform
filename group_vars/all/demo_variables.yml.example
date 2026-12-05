@@ -53,6 +53,9 @@ demo_phoenix_image: docker.io/arizephoenix/phoenix:version-22.1.0-nonroot
 demo_phoenix_storage_size: 2Gi
 # Empty selects the cluster's default StorageClass.
 demo_phoenix_storage_class: ""
+# Optional internal wiki. Point this to the generated llm-wiki artifact on the Mac.
+demo_quartz_enabled: false
+demo_quartz_wiki_path: "/absolute/path/to/aap-workbench-wiki/artifacts/llm-wiki"
 demo_ai_llm_base_url: https://api.openai.com/v1
 demo_ai_repo_path: /home/cloud-user/agentic-aiops/state-repo
 demo_ai_github_api_url: https://api.github.com

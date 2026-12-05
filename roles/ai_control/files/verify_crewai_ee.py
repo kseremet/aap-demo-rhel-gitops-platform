@@ -80,6 +80,24 @@ def verify_lvm_tool_call(factory, entrypoint):
             "tool_result_consumed": True, "vg_data_free_bytes": vg["vg_free"]}
 
 
+def verify_wiki():
+    """Check search, section lookup and matching provenance via the real tools."""
+    if not incident.WIKI_URL:
+        return {"enabled": False}
+    snapshots = set()
+    for section, variable in (("role: selinux", "selinux_fcontexts"),
+                              ("role: crypto_policies", "crypto_policies_policy")):
+        search = json.loads(incident.search_wiki.run(query=variable))
+        match = next(hit for hit in search["matches"]
+                     if hit["page_id"] == "collections/redhat.rhel_system_roles")
+        page = json.loads(incident.read_wiki.run(page_id=match["page_id"], section=section))
+        assert variable in page["markdown"] and page["url"] == match["url"]
+        assert page["snapshot"] == search["snapshot"]
+        snapshots.add(page["snapshot"])
+    assert len(snapshots) == 1
+    return {"enabled": True, "snapshot": snapshots.pop(), "roles_checked": 2}
+
+
 def main():
     assert platform.machine() == "x86_64"
     assert sqlite3.sqlite_version_info >= (3, 35, 0)
@@ -96,6 +114,7 @@ def main():
             arguments_json=json.dumps({"host": "web-01", "path": "/etc/os-release"}),
         )
         assert "Red Hat" in observation, "Read-only web-01 OS observation failed"
+        wiki_check = verify_wiki()
         # Exercise both production LLM constructors with native function tools.
         model_checks = [verify_model_tool_call(factory, entrypoint)
                         for entrypoint, factory in (("incident", incident._llm),
@@ -112,6 +131,7 @@ def main():
                           "read_only_host": "web-01", "configured_model": incident.LLM_MODEL,
                           "model_reply": "READY", "model_tool_checks": model_checks,
                           "lvm_tool_checks": lvm_checks,
+                          "wiki_check": wiki_check,
                           "both_entrypoints_imported": True}))
 
 

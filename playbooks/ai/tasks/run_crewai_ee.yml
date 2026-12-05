@@ -55,6 +55,12 @@
         dest: "{{ _crewai_workdir.path }}/crewai_tracing.py"
         mode: "0600"
 
+    - name: Copy the shared read-only Quartz client from the project
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../roles/ai_control/files/crewai_wiki.py"
+        dest: "{{ _crewai_workdir.path }}/crewai_wiki.py"
+        mode: "0600"
+
     - name: Copy the read-only integration verifier when requested
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../roles/ai_control/files/verify_crewai_ee.py"
@@ -120,6 +126,7 @@
         AI_MCP_MODE: container
         AI_DIAGNOSTIC_HOSTS: "{{ demo_ai_diagnostic_hosts | default(['web-01', 'web-02', 'db-01', 'app-01']) | join(',') }}"
         LINUX_MCP_URL: "{{ demo_ai_mcp_url }}"
+        AI_WIKI_URL: "{{ demo_ai_wiki_url | default('') }}"
         STATE_REPO_URL: "{{ demo_state_scm_url }}"
         STATE_REPO_BRANCH: "{{ demo_state_scm_branch | default('main') }}"
         STATE_REPO_PATH: "{{ _crewai_workdir.path }}/state-repo"

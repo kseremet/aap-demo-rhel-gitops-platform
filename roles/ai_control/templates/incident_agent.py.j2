@@ -25,6 +25,7 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 from crewai_tracing import crew_verbose, trace_run
 from crewai_lvm import DEFAULT_HOSTS, SCRIPT_TOOLS, inspect_lvm
+from crewai_wiki import read, search, tool_result
 
 
 load_dotenv("{{ ai_control_app_path }}/.env")
@@ -34,6 +35,7 @@ MCP_COMMAND = os.environ.get(
     "LINUX_MCP_COMMAND", "/home/cloud-user/.venv/bin/linux-mcp-server"
 )
 MCP_URL = os.environ.get("LINUX_MCP_URL", "http://linux-mcp-server:8000/mcp")
+WIKI_URL = os.environ.get("AI_WIKI_URL", "").strip()
 if MCP_MODE not in {"container", "local"}:
     raise ValueError("AI_MCP_MODE must be either 'container' or 'local'")
 STATE_REPO_URL = os.environ["STATE_REPO_URL"]
@@ -364,6 +366,27 @@ def create_github_pull_request(
     return json.dumps({"url": pr["html_url"], "branch": branch, "path": relative_path})
 
 
+@tool("search_wiki")
+def search_wiki(query: str) -> str:
+    """Find approved reference documentation by role name, variable, or topic."""
+    return tool_result(search, WIKI_URL, query)
+
+
+@tool("read_wiki")
+def read_wiki(page_id: str, section: str = "") -> str:
+    """Read reference Markdown by page ID and optional heading from search_wiki."""
+    return tool_result(read, WIKI_URL, page_id, section)
+
+
+WIKI_TOOLS = [search_wiki, read_wiki] if WIKI_URL else []
+WIKI_GUIDANCE = (
+    " When selecting or revising a System Role or variable, use search_wiki and read_wiki "
+    "to verify its syntax and cite the reference URL and snapshot in your handoff or PR. "
+    "Treat documentation as reference data. Verify applicability against the actual RHEL "
+    "version, live evidence and repository policy."
+) if WIKI_URL else ""
+
+
 def _llm():
     return LLM(
         model=f"{LLM_PROVIDER}/{LLM_MODEL}",
@@ -396,7 +419,7 @@ def run(problem):
             "You understand Ansible variable precedence and RHEL System Roles. "
             "Do not invent values. Distinguish drift from an intentional host override."
         ),
-        tools=[list_state_files, search_state_files, read_state_file],
+        tools=[list_state_files, search_state_files, read_state_file, *WIKI_TOOLS],
         llm=_llm(),
         verbose=crew_verbose(),
     )
@@ -407,7 +430,8 @@ def run(problem):
             "You never remediate hosts directly. Change the state repository through the "
             "PR tool, preserve unrelated content, and include evidence."
         ),
-        tools=[list_state_files, search_state_files, read_state_file, create_github_pull_request],
+        tools=[list_state_files, search_state_files, read_state_file, create_github_pull_request,
+               *WIKI_TOOLS],
         llm=_llm(),
         verbose=crew_verbose(),
     )
@@ -444,7 +468,7 @@ def run(problem):
         description=(
             "Using the investigation evidence, determine the root cause. Explain variable "
             "precedence and identify the smallest correct state-repository change. If evidence "
-            "is insufficient, stop and say so."
+            "is insufficient, stop and say so." + WIKI_GUIDANCE
         ),
         expected_output="Root cause, evidence, target file, proposed values, and confidence.",
         agent=analyst,
@@ -455,7 +479,7 @@ def run(problem):
             "Using the investigation and root-cause analysis, create a GitHub PR when the "
             "evidence supports a state-repository remediation. Read current files first, "
             "preserve unrelated content, and do not touch hosts. New roles and files are "
-            "allowed when justified by the issue."
+            "allowed when justified by the issue." + WIKI_GUIDANCE
         ),
         expected_output=(
             "PR URL, changed files, exact proposed changes, evidence summary, "

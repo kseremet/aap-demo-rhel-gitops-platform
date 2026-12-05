@@ -13,6 +13,7 @@
   loop:
     - {key: AI_LLM_MODEL, value: "{{ ai_control_llm_model }}"}
     - {key: AI_LLM_API, value: "{{ ai_control_llm_api }}"}
+    - {key: AI_WIKI_URL, value: "{{ ai_control_wiki_url }}"}
     - {key: AI_DIAGNOSTIC_HOSTS, value: "{{ demo_ai_diagnostic_hosts | default(['web-01', 'web-02', 'db-01', 'app-01']) | join(',') }}"}
   # Preserve API credentials, provider, endpoint and MCP configuration.
   no_log: true
@@ -46,6 +47,15 @@
     group: "{{ ai_control_user }}"
     mode: "0644"
   tags: [ai_control, crewai, phoenix]
+
+- name: Deploy the shared read-only Quartz client
+  ansible.builtin.copy:
+    src: crewai_wiki.py
+    dest: "{{ ai_control_app_path }}/crewai_wiki.py"
+    owner: "{{ ai_control_user }}"
+    group: "{{ ai_control_user }}"
+    mode: "0644"
+  tags: [ai_control, crewai]
 
 # Keep tracing separate from .env so runtime-only updates preserve all existing
 # credentials, provider settings and the external MCP selection.

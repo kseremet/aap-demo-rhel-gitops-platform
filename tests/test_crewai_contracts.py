@@ -117,6 +117,7 @@ def test_casc_configures_only_the_crewai_path_and_retains_shared_objects():
     }
     _, entry = load("playbooks/casc.yml")
     assert [p["ansible.builtin.import_playbook"] for p in entry] == [
+        "setup/configure_quartz.yml",
         "aap_config.yml", "setup/05_configure_phoenix.yml", "setup/update_crewai_runtime.yml"
     ]
 
