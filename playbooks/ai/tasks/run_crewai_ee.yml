@@ -43,11 +43,12 @@
         ai_control_app_path: "{{ _crewai_workdir.path }}"
       loop: [incident_agent.py, pr_review_agent.py]
 
-    - name: Copy the shared fixed LVM diagnostic helper from the project
+    - name: Copy the guarded read-only diagnostic helpers from the project
       ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../roles/ai_control/files/crewai_lvm.py"
-        dest: "{{ _crewai_workdir.path }}/crewai_lvm.py"
+        src: "{{ playbook_dir }}/../../roles/ai_control/files/{{ item }}"
+        dest: "{{ _crewai_workdir.path }}/{{ item }}"
         mode: "0600"
+      loop: [crewai_guarded.py, crewai_lvm.py, crewai_selinux.py]
 
     - name: Copy the shared tracing helper from the project
       ansible.builtin.copy:

@@ -172,7 +172,7 @@ def run_review(event):
         ),
         tools=[read_pull_request_context, list_state_files, search_state_files, read_state_file,
                *initial_agent.WIKI_TOOLS, initial_agent.discover_linux_tools, call_linux_read_tool,
-               initial_agent.inspect_lvm_capacity],
+               initial_agent.inspect_selinux_labels, initial_agent.inspect_lvm_capacity],
         llm=_llm(),
         cache=False,
         verbose=crew_verbose(),
@@ -210,6 +210,8 @@ def run_review(event):
             "combine with mount/block-device diagnostics. Never infer VG free space from df. "
             "Check thin pools, snapshots and VG headroom before proposing a bounded expansion "
             "through the existing storage role. Failed diagnostics are missing evidence, not zero capacity."
+            " For SELinux feedback, use Inspect SELinux file labels to recheck the affected path "
+            "and correlate its inode with the relevant AVC evidence."
             + initial_agent.WIKI_GUIDANCE
         ),
         expected_output="Feedback interpretation, evidence, and a precise revision plan or no-action decision.",

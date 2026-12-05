@@ -3,17 +3,12 @@
 The caller controls only an inventory alias. Validation and execution share one
 session, including for stdio servers whose tokens belong to a single process.
 """
-import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
-import re
 
-SCRIPT_TOOLS = frozenset({
-    "validate_script", "run_script", "run_script_with_confirmation",
-    "run_script_interactive", "execute_script", "get_execution_details",
-})
-DEFAULT_HOSTS = ("web-01", "web-02", "db-01", "app-01")
+from crewai_guarded import DEFAULT_HOSTS, DiagnosticError, run_readonly
+
 FIELDS = {
     "vg": "vg_name,vg_size,vg_free,vg_extent_size,vg_free_count",
     "lv": "vg_name,lv_name,lv_path,lv_size,lv_attr,segtype,pool_lv,origin",
@@ -25,10 +20,6 @@ LVM_SCRIPT = "set -euo pipefail\n" + "\n".join(
     + f"/usr/sbin/{kind}s --readonly --nolocking --reportformat json --units b --nosuffix -o {fields}"
     for index, (kind, fields) in enumerate(FIELDS.items())
 ) + "\nprintf '%s\\n' '}'\n"
-
-
-class DiagnosticError(ValueError):
-    """Evidence is unavailable or cannot be trusted as a complete LVM report."""
 
 
 def _integer(value):
@@ -87,41 +78,18 @@ def normalize_report(payload):
     return result
 
 
-async def _collect(session_factory, host):
-    async with session_factory() as session:
-        names = {item.name for item in (await session.list_tools()).tools}
-        if not {"validate_script", "run_script"} <= names:
-            raise DiagnosticError("Linux MCP gatekeeper tools are unavailable")
-        validation = await session.call_tool("validate_script", {
-            "host": host, "description": "Read LVM volume groups, logical volumes and physical volumes as JSON; no changes.",
-            "script_type": "bash", "script": LVM_SCRIPT, "readonly": True,
-        })
-        data = getattr(validation, "structuredContent", None)
-        if (getattr(validation, "isError", False) or not isinstance(data, dict) or
-            data.get("needs_confirmation") is not False or
-            not isinstance(data.get("token"), str) or not data["token"].strip()):
-            raise DiagnosticError("Gatekeeper did not approve the fixed read-only diagnostic")
-        execution = await session.call_tool("run_script", {"token": data["token"]})
-        if getattr(execution, "isError", False):
-            raise DiagnosticError("Linux MCP refused or failed the LVM diagnostic")
-        text = "\n".join(item.text for item in execution.content if hasattr(item, "text"))
-        if len(text) > 131072:
-            raise DiagnosticError("LVM output exceeds 128 KiB")
-        try:
-            report = normalize_report(json.loads(text))
-        except (json.JSONDecodeError, TypeError):
-            # Some server versions return execution-error text with isError=false.
-            raise DiagnosticError("Linux MCP returned an execution error or invalid LVM JSON") from None
-        return {"success": True, "host": host, "observed_at": datetime.now(timezone.utc).isoformat(),
-                "source": "Linux MCP validate_script(readonly=true) -> run_script",
-                "units": "bytes", **report}
-
-
 def inspect_lvm(session_factory, host, allowed_hosts=DEFAULT_HOSTS):
     """Inspect a configured host; unknown aliases fail before contacting MCP."""
-    if not isinstance(host, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}", host) or host not in allowed_hosts:
-        raise DiagnosticError("Host is not in AI_DIAGNOSTIC_HOSTS")
-
-    async def bounded():
-        return await asyncio.wait_for(_collect(session_factory, host), timeout=180)
-    return asyncio.run(bounded())
+    text = run_readonly(
+        session_factory, host, allowed_hosts, LVM_SCRIPT,
+        "Read LVM volume groups, logical volumes and physical volumes as JSON; no changes.",
+        max_output=131072,
+    )
+    try:
+        report = normalize_report(json.loads(text))
+    except (json.JSONDecodeError, TypeError):
+        # Some server versions return execution-error text with isError=false.
+        raise DiagnosticError("Linux MCP returned an execution error or invalid LVM JSON") from None
+    return {"success": True, "host": host, "observed_at": datetime.now(timezone.utc).isoformat(),
+            "source": "Linux MCP validate_script(readonly=true) -> run_script",
+            "units": "bytes", **report}

@@ -24,7 +24,9 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 from crewai_tracing import crew_verbose, trace_run
-from crewai_lvm import DEFAULT_HOSTS, SCRIPT_TOOLS, inspect_lvm
+from crewai_guarded import DEFAULT_HOSTS, SCRIPT_TOOLS
+from crewai_lvm import inspect_lvm
+from crewai_selinux import inspect_selinux
 from crewai_wiki import read, search, tool_result
 
 
@@ -150,6 +152,18 @@ def inspect_lvm_capacity(host: str) -> str:
         # Do not leak validation tokens, transport credentials or provider errors.
         return json.dumps({"success": False, "host": host,
                            "error": "LVM evidence unavailable: diagnostic validation or execution failed. Do not infer capacity."})
+
+
+@tool("Inspect SELinux file labels")
+def inspect_selinux_labels(host: str, path: str) -> str:
+    """Read SELinux labels and inodes for a known file or directory and its parent."""
+    try:
+        return json.dumps(inspect_selinux(mcp_client._session, host, path, DIAGNOSTIC_HOSTS))
+    except Exception:
+        return json.dumps({
+            "success": False, "host": host,
+            "error": "SELinux labels unavailable. Check the host and path or collect other evidence.",
+        })
 
 
 def _state_path(relative_path):
@@ -407,7 +421,8 @@ def run(problem):
             "You investigate Linux incidents carefully. Discover tools first, use only "
             "read-only tools, identify the target host, and never modify a host."
         ),
-        tools=[discover_linux_tools, call_linux_read_tool, inspect_lvm_capacity, list_state_files, search_state_files, read_state_file],
+        tools=[discover_linux_tools, call_linux_read_tool, inspect_lvm_capacity,
+               inspect_selinux_labels, list_state_files, search_state_files, read_state_file],
         llm=_llm(),
         cache=False,
         verbose=crew_verbose(),
@@ -459,6 +474,10 @@ def run(problem):
             "Propose an evidence-backed, bounded expansion through the existing storage role when appropriate; "
             "preserve other LVs, reserve VG headroom, explain the chosen size and maintenance risks. "
             "A failed diagnostic requires more evidence, never a guessed capacity. "
+            "For suspected SELinux file access denials, identify the path and call Inspect SELinux file labels. "
+            "Correlate the path, inode and contexts with an AVC before treating the label as causal. "
+            "The GitOps rehearsal listener exposes scoped audit evidence, when present, at "
+            "/var/log/rhel-gitops-demo/web-status.log through the existing read_file tool. "
             "Do not modify anything."
         ),
         expected_output="Evidence with host, tool names, observed values, and relevant state files.",

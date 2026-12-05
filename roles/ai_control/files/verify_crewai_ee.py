@@ -1,6 +1,7 @@
 """Read-only cutover check. No remediation or PR-publishing tools are available."""
 import json
 import os
+from pathlib import PurePosixPath
 import platform
 import sqlite3
 import subprocess
@@ -98,6 +99,21 @@ def verify_wiki():
     return {"enabled": True, "snapshot": snapshots.pop(), "roles_checked": 2}
 
 
+def verify_selinux_labels():
+    """Exercise the production label tool, preferring the installed demo fixture."""
+    host = "web-01"
+    fixture = "/srv/rhel-gitops-selinux-demo/index.txt"
+    marker = incident.call_linux_read_tool.run(
+        tool_name="read_file", arguments_json=json.dumps({"host": host, "path": fixture}),
+    )
+    path = fixture if marker.strip() == "RHEL GitOps SELinux demo" else "/etc/os-release"
+    report = json.loads(incident.inspect_selinux_labels.run(host=host, path=path))
+    assert report["success"], "Production SELinux label diagnostic failed"
+    assert report["host"] == host
+    assert [label["path"] for label in report["labels"]] == [path, str(PurePosixPath(path).parent)]
+    return report
+
+
 def main():
     assert platform.machine() == "x86_64"
     assert sqlite3.sqlite_version_info >= (3, 35, 0)
@@ -115,6 +131,7 @@ def main():
         )
         assert "Red Hat" in observation, "Read-only web-01 OS observation failed"
         wiki_check = verify_wiki()
+        selinux_check = verify_selinux_labels()
         # Exercise both production LLM constructors with native function tools.
         model_checks = [verify_model_tool_call(factory, entrypoint)
                         for entrypoint, factory in (("incident", incident._llm),
@@ -132,6 +149,7 @@ def main():
                           "model_reply": "READY", "model_tool_checks": model_checks,
                           "lvm_tool_checks": lvm_checks,
                           "wiki_check": wiki_check,
+                          "selinux_check": selinux_check,
                           "both_entrypoints_imported": True}))
 
 

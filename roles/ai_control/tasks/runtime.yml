@@ -30,13 +30,14 @@
   when: ai_control_tracing_enabled | bool
   tags: [ai_control, crewai, phoenix]
 
-- name: Deploy the shared fixed LVM diagnostic helper
+- name: Deploy the guarded read-only diagnostic helpers
   ansible.builtin.copy:
-    src: crewai_lvm.py
-    dest: "{{ ai_control_app_path }}/crewai_lvm.py"
+    src: "{{ item }}"
+    dest: "{{ ai_control_app_path }}/{{ item }}"
     owner: "{{ ai_control_user }}"
     group: "{{ ai_control_user }}"
     mode: "0644"
+  loop: [crewai_guarded.py, crewai_lvm.py, crewai_selinux.py]
   tags: [ai_control, crewai]
 
 - name: Deploy the shared tracing helper
