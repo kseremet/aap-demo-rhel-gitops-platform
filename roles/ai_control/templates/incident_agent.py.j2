@@ -381,23 +381,27 @@ def create_github_pull_request(
 
 
 @tool("search_wiki")
-def search_wiki(query: str) -> str:
-    """Find approved reference documentation by role name, variable, or topic."""
-    return tool_result(search, WIKI_URL, query)
+def search_wiki(query: str, kind: str = "") -> str:
+    """Find reference docs. For a component name or FQCN, set kind to role or module."""
+    return tool_result(search, WIKI_URL, query, kind)
 
 
 @tool("read_wiki")
 def read_wiki(page_id: str, section: str = "") -> str:
-    """Read reference Markdown by page ID and optional heading from search_wiki."""
+    """Read reference Markdown by page ID and exact section from search_wiki."""
     return tool_result(read, WIKI_URL, page_id, section)
 
 
 WIKI_TOOLS = [search_wiki, read_wiki] if WIKI_URL else []
 WIKI_GUIDANCE = (
-    " When selecting or revising a System Role or variable, use search_wiki and read_wiki "
-    "to verify its syntax and cite the reference URL and snapshot in your handoff or PR. "
-    "Treat documentation as reference data. Verify applicability against the actual RHEL "
-    "version, live evidence and repository policy."
+    " When selecting automation content, search by its short name or FQCN with kind='role' "
+    "for roles or kind='module' for modules. Read the exact section returned by search_wiki. "
+    "Use role variables from the role reference when invoking a role. An internal module "
+    "with the same name does not document the role's inputs. Search exact variable names "
+    "separately for details and examples. Resolve ambiguous sections and use any installed "
+    "role documentation included in the investigation when the wiki summary lacks syntax. "
+    "Verify applicability against observed OS releases, repository requirements and live evidence. "
+    "Cite the matching section, reference URL and snapshot in the handoff or PR."
 ) if WIKI_URL else ""
 
 
@@ -467,6 +471,11 @@ def run(problem):
             "files. Read the inventory, applicable group/host variables, and consuming tasks "
             "to establish scope and precedence. Do not guess filenames or treat a failed "
             "guess as missing policy. Distinguish active YAML from commented examples. "
+            "For each host being investigated, call get_system_information or read /etc/os-release. "
+            "Record its observed distribution and version with the host alias and tool used. "
+            "If neither call yields a release, say it is unavailable. Do not infer it from the repository. "
+            "When a RHEL System Role is relevant, check for installed role documentation under "
+            "/usr/share/doc/rhel-system-roles and capture relevant input examples if readable. "
             "Investigate the reported subsystem; do not assume every incident is a kernel issue. "
             "For filesystem capacity, call Inspect LVM capacity on the target alias and "
             "combine it with disk usage and block devices to map the mount to its LV/VG. "
@@ -480,7 +489,7 @@ def run(problem):
             "/var/log/rhel-gitops-demo/web-status.log through the existing read_file tool. "
             "Do not modify anything."
         ),
-        expected_output="Evidence with host, tool names, observed values, and relevant state files.",
+        expected_output="Evidence with host, observed OS release and source, tool names, observed values, and relevant state files.",
         agent=investigator,
     )
     analyze = Task(
@@ -489,7 +498,7 @@ def run(problem):
             "precedence and identify the smallest correct state-repository change. If evidence "
             "is insufficient, stop and say so." + WIKI_GUIDANCE
         ),
-        expected_output="Root cause, evidence, target file, proposed values, and confidence.",
+        expected_output="Root cause, evidence, observed OS release, role or module reference, target file, proposed values, and confidence.",
         agent=analyst,
         context=[investigate],
     )

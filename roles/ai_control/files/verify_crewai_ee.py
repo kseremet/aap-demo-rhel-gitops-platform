@@ -96,7 +96,23 @@ def verify_wiki():
         assert page["snapshot"] == search["snapshot"]
         snapshots.add(page["snapshot"])
     assert len(snapshots) == 1
-    return {"enabled": True, "snapshot": snapshots.pop(), "roles_checked": 2}
+    collection = "collections/redhat.rhel_system_roles"
+    for kind, component, marker in (
+        ("role", "selinux", "selinux_fcontexts"),
+        ("role", "crypto_policies", "crypto_policies_policy"),
+        ("module", "selinux", "role internal use"),
+    ):
+        response = json.loads(incident.search_wiki.run(
+            query=f"redhat.rhel_system_roles.{component}", kind=kind,
+        ))
+        match, = response["matches"]
+        assert match["page_id"] == collection and match["section"] == f"{kind}: {component}"
+        page = json.loads(incident.read_wiki.run(page_id=collection, section=match["section"]))
+        assert page["section"] == match["section"] and marker in page["markdown"]
+    ambiguous = json.loads(incident.read_wiki.run(page_id=collection, section="selinux"))
+    assert ambiguous["sections"] == ["role: selinux", "module: selinux"]
+    return {"enabled": True, "snapshot": snapshots.pop(), "roles_checked": 2,
+            "role_module_disambiguation": True}
 
 
 def verify_selinux_labels():
@@ -130,6 +146,10 @@ def main():
             arguments_json=json.dumps({"host": "web-01", "path": "/etc/os-release"}),
         )
         assert "Red Hat" in observation, "Read-only web-01 OS observation failed"
+        system = json.loads(incident.call_linux_read_tool.run(
+            tool_name="get_system_information", arguments_json=json.dumps({"host": "web-01"}),
+        ))
+        assert system.get("os_name") and system.get("os_version"), "No observed OS release"
         wiki_check = verify_wiki()
         selinux_check = verify_selinux_labels()
         # Exercise both production LLM constructors with native function tools.
@@ -146,6 +166,7 @@ def main():
                           "uid": os.geteuid(), "state_revision": head,
                           "authenticated_github_read": True, "external_mcp_tools": len(catalog),
                           "read_only_host": "web-01", "configured_model": incident.LLM_MODEL,
+                          "observed_os_release": {"name": system["os_name"], "version": system["os_version"]},
                           "model_reply": "READY", "model_tool_checks": model_checks,
                           "lvm_tool_checks": lvm_checks,
                           "wiki_check": wiki_check,

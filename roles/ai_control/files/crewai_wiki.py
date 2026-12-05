@@ -52,8 +52,40 @@ def catalog(base_url):
     return snapshot, json.loads(index)
 
 
-def search(base_url, query):
+def search(base_url, query, kind=""):
     """Return a few excerpts with stable identifiers and browser links."""
+    kind = kind.strip().casefold()
+    if kind and kind not in {"role", "module"}:
+        return {"error": "Use role or module as the documentation kind"}
+    if kind:
+        query = query.strip().casefold()
+        if not re.fullmatch(r"(?:[a-z0-9_]+\.){0,2}[a-z0-9_]+", query):
+            return {"error": "For kind searches, supply a bare component name or namespace.collection.component"}
+        collection, _, name = query.rpartition(".")
+        if collection and "." not in collection:
+            return {"error": "Use the complete namespace.collection.component name"}
+        snapshot, pages = catalog(base_url)
+        section = f"{kind}: {name}"
+        matches = []
+        for page_id, page in pages.items():
+            if not page_id.startswith("collections/") or (collection and page_id != f"collections/{collection}"):
+                continue
+            body = page.get("content") or ""
+            # Quartz flattens heading markers on smaller pages. Large collection
+            # pages keep their original Markdown in the same catalog.
+            heading = section if kind == "role" else name
+            pattern = rf"(?mi)^(?:### +)?{re.escape(heading)}[ \t]*$"
+            # Module names live above the role entries in generated references.
+            module_text = re.split(r"(?mi)^(?:## +)?roles(?: \(\d+\))?[ \t]*$", body, maxsplit=1)[0]
+            match = re.search(pattern, body if kind == "role" else module_text)
+            if match:
+                matches.append({
+                    "page_id": page_id, "title": page.get("title") or page_id,
+                    "section": section, "excerpt": body[match.start():match.start() + 340].strip(),
+                    "url": base_url.rstrip("/") + "/" + urllib.parse.quote(page_id),
+                })
+        return {"snapshot": snapshot, "matches": matches[:5]}
+
     terms = list(dict.fromkeys(TERM.findall(query[:240].casefold())))[:8]
     if not terms:
         return {"error": "Supply a role, variable, or documentation topic to search"}
@@ -66,7 +98,8 @@ def search(base_url, query):
         heading = f"{page_id} {title}".casefold()
         text = body.casefold()
         offsets = [text.find(term) for term in terms]
-        score = sum(5 if term in heading else int(position >= 0)
+        score = sum((8 if "_" in term or "." in term else 1)
+                    * (5 if term in heading else int(position >= 0))
                     for term, position in zip(terms, offsets))
         if score:
             rare_term = next((position for term, position in zip(terms, offsets)
@@ -107,8 +140,27 @@ def read(base_url, page_id, section=""):
     text = markdown
     if section.strip():
         query = section.strip().casefold()
-        heading = next((item for item in headings if item[2].casefold() == query), None)
-        if heading is None:
+        collection = page_id.startswith("collections/")
+        module_name = query.removeprefix("module: ").strip()
+        explicit_module = collection and module_name != query
+        module_heading = None
+        if collection:
+            in_modules = False
+            for item in headings:
+                _, level, title = item
+                if len(level) <= 2:
+                    in_modules = len(level) == 2 and bool(re.fullmatch(r"modules(?: \(\d+\))?", title.casefold()))
+                if in_modules and len(level) == 3 and title.casefold() == module_name:
+                    module_heading = item
+                    break
+        role_heading = next((item for item in headings if item[2].casefold() == f"role: {query}"), None)
+        if module_heading and role_heading and not explicit_module:
+            return {**result, "error": "Name matches a role and a module. Specify the documentation kind.",
+                    "sections": [f"role: {query}", f"module: {query}"]}
+        heading = module_heading if explicit_module else next(
+            (item for item in headings if item[2].casefold() == query), role_heading,
+        )
+        if heading is None and not (explicit_module or query.startswith("role: ")):
             heading = next((item for item in headings if query in item[2].casefold()), None)
         if heading is None:
             return {**result, "error": "Section not found",
@@ -117,7 +169,7 @@ def read(base_url, page_id, section=""):
         end = next((number for number, depth, _ in headings
                     if number > start and len(depth) <= len(level)), len(lines))
         text = "".join(lines[start:end])
-        result["section"] = title
+        result["section"] = f"module: {title}" if explicit_module else title
     elif len(text) > MAX_SECTION:
         result["sections"] = [title for _, _, title in headings[:180]]
     return {**result, "markdown": text[:MAX_SECTION], "truncated": len(text) > MAX_SECTION}
