@@ -3,14 +3,12 @@
 
 import argparse
 import asyncio
-import base64
 from contextlib import AsyncExitStack, asynccontextmanager
 import json
 import os
 import re
 import subprocess
 import sys
-import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -19,6 +17,7 @@ from uuid import uuid4
 
 from crewai import Agent, Crew, LLM, Process, Task
 from crewai.tools import tool
+from typing_extensions import TypedDict
 from dotenv import load_dotenv
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -322,67 +321,93 @@ def _build_pr_body(agent_body):
     )
 
 
+class ProposedFile(TypedDict):
+    path: str
+    content: str
+
+
+def _proposal_tree(changes, revision):
+    """Validate every complete file replacement against the investigated revision."""
+    if not changes or len(changes) > 12:
+        raise ValueError("Propose one to twelve files")
+    paths = set()
+    tree = []
+    for change in changes:
+        if set(change) != {"path", "content"}:
+            raise ValueError("Each change must contain path and complete content")
+        name, content = change["path"], change["content"]
+        if (not name or len(name) > 512 or name.startswith("/")
+                or any(part.casefold() in {"", ".", "..", ".git"} for part in name.split("/"))
+                or any(not char.isprintable() or char == "\\" for char in name)):
+            raise ValueError("Use a canonical path inside the state repository")
+        if name in paths or any(other.startswith(name + "/") or name.startswith(other + "/") for other in paths):
+            raise ValueError("Changes contain duplicate or overlapping paths")
+        if len(content.encode("utf-8")) > 131072 or "\x00" in content:
+            raise ValueError("Each replacement must be UTF-8 text of at most 128 KiB")
+        paths.add(name)
+        candidate = STATE_REPO_PATH
+        for part in name.split("/"):
+            candidate = candidate / part
+            if candidate.is_symlink():
+                raise ValueError("Changes cannot replace or traverse symlinks")
+            if candidate != STATE_REPO_PATH / name and candidate.is_file():
+                raise ValueError("Changes cannot create a directory in place of a file")
+        entry = subprocess.check_output(
+            ["git", "ls-tree", "-z", revision, "--", f":(literal){name}"],
+            cwd=STATE_REPO_PATH, text=True,
+        )
+        mode = entry.split(" ", 1)[0] if entry else "100644"
+        if mode not in {"100644", "100755"}:
+            raise ValueError("Only regular repository files may be replaced")
+        tree.append({"path": name, "mode": mode, "type": "blob", "content": content})
+    return tree
+
+
 @tool("Create a GitHub remediation pull request")
 def create_github_pull_request(
-    relative_path: str,
-    file_content: str,
+    changes: list[ProposedFile],
     pr_title: str,
     pr_body: str,
 ) -> str:
-    """Create a PR for any file within the checked-out state repository.
+    """Create one PR from a list of {path, content} full-file replacements.
 
-    Existing files may be updated and new roles, tasks, templates, variables,
-    tests, and documentation may be created. The pull request is the human
-    review boundary; managed hosts are never changed directly.
+    Submit all related changes together. The GitHub commit contains every file,
+    and the branch is created only after that commit has been assembled.
     """
-    candidate = Path(relative_path)
-    if not relative_path or candidate.is_absolute() or ".." in candidate.parts:
-        return "REFUSED: path must stay inside the state repository"
-    if candidate.parts and candidate.parts[0] == ".git":
-        return "REFUSED: Git metadata cannot be changed through this tool"
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=STATE_REPO_PATH, text=True,
+    ).strip()
+    try:
+        changeset = _proposal_tree(changes, revision)
+    except ValueError as exc:
+        return f"REFUSED: {exc}"
 
     owner, repo = _github_repo()
-    slug = re.sub(r"[^a-z0-9]+", "-", pr_title.lower()).strip("-")[:40]
-    branch = f"{PR_BRANCH_PREFIX}{slug}-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"
-    base_ref = _github_request("GET", f"/repos/{owner}/{repo}/git/ref/heads/{STATE_REPO_BRANCH}")
-    _github_request(
-        "POST",
-        f"/repos/{owner}/{repo}/git/refs",
-        {"ref": f"refs/heads/{branch}", "sha": base_ref["object"]["sha"]},
-    )
-    try:
-        current = _github_request(
-            "GET", f"/repos/{owner}/{repo}/contents/{urllib.parse.quote(relative_path)}?ref={branch}"
-        )
-        sha = current["sha"]
-    except urllib.error.HTTPError as exc:
-        if exc.code != 404:
-            raise
-        sha = None
-    payload = {
-        "message": pr_title,
-        "content": base64.b64encode(file_content.encode("utf-8")).decode("ascii"),
-        "branch": branch,
-    }
-    if sha:
-        payload["sha"] = sha
-    _github_request("PUT", f"/repos/{owner}/{repo}/contents/{relative_path}", payload)
-    pr = _github_request(
-        "POST",
-        f"/repos/{owner}/{repo}/pulls",
-        {
-            "title": pr_title,
-            "head": branch,
-            "base": STATE_REPO_BRANCH,
-            "body": _build_pr_body(pr_body),
-        },
-    )
-    return json.dumps({"url": pr["html_url"], "branch": branch, "path": relative_path})
+    api = f"/repos/{owner}/{repo}"
+    ref = urllib.parse.quote(STATE_REPO_BRANCH)
+    base = _github_request("GET", f"{api}/git/ref/heads/{ref}")["object"]["sha"]
+    if base != revision:
+        return "REFUSED: the base branch changed since checkout. Re-run against its current revision."
+    original_tree = _github_request("GET", f"{api}/git/commits/{base}")["tree"]["sha"]
+    tree = _github_request("POST", f"{api}/git/trees", {"base_tree": original_tree, "tree": changeset})
+    if tree["sha"] == original_tree:
+        return "REFUSED: the proposal contains no changes"
+    commit = _github_request("POST", f"{api}/git/commits", {
+        "message": pr_title, "tree": tree["sha"], "parents": [base],
+    })
+    slug = re.sub(r"[^a-z0-9]+", "-", pr_title.lower()).strip("-")[:40] or "remediation"
+    branch = f"{PR_BRANCH_PREFIX}{slug}-{AGENT_RUN_ID[:12]}"
+    _github_request("POST", f"{api}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
+    pr = _github_request("POST", f"{api}/pulls", {
+        "title": pr_title, "head": branch, "base": STATE_REPO_BRANCH, "body": _build_pr_body(pr_body),
+    })
+    return json.dumps({"url": pr["html_url"], "branch": branch,
+                       "paths": [entry["path"] for entry in changeset]})
 
 
 @tool("search_wiki")
 def search_wiki(query: str, kind: str = "") -> str:
-    """Find reference docs. For a component name or FQCN, set kind to role or module."""
+    """Find docs. Use kind for a role or module component name and omit kind for variables."""
     return tool_result(search, WIKI_URL, query, kind)
 
 
@@ -392,14 +417,33 @@ def read_wiki(page_id: str, section: str = "") -> str:
     return tool_result(read, WIKI_URL, page_id, section)
 
 
+@tool("Read installed RHEL System Role README")
+def read_installed_role_readme(host: str, role: str) -> str:
+    """Read the installed role README by inventory host and a role short name or RHEL role FQCN."""
+    role = role.removeprefix("redhat.rhel_system_roles.")
+    if host not in DIAGNOSTIC_HOSTS or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", role):
+        return json.dumps({"error": "Use a managed host alias and a RHEL System Role name"})
+    path = f"/usr/share/doc/rhel-system-roles/{role}/README.md"
+    try:
+        result = mcp_client.call("read_file", {"host": host, "path": path})
+        text = _text(result)
+        if getattr(result, "isError", False) or not text or text.startswith("Error running command"):
+            return json.dumps({"error": "Installed role README is unavailable", "host": host, "path": path})
+        return json.dumps({"host": host, "path": path, "markdown": text[:65536],
+                           "truncated": len(text) > 65536})
+    except Exception:
+        return json.dumps({"error": "Installed role README query failed", "host": host, "path": path})
+
+
 WIKI_TOOLS = [search_wiki, read_wiki] if WIKI_URL else []
 WIKI_GUIDANCE = (
     " When selecting automation content, search by its short name or FQCN with kind='role' "
     "for roles or kind='module' for modules. Read the exact section returned by search_wiki. "
     "Use role variables from the role reference when invoking a role. An internal module "
     "with the same name does not document the role's inputs. Search exact variable names "
-    "separately for details and examples. Resolve ambiguous sections and use any installed "
-    "role documentation included in the investigation when the wiki summary lacks syntax. "
+    "without kind for details and examples. Prefer the versioned role README. Read the variable "
+    "heading or use the headings returned by read_wiki to find examples. If a wiki summary lacks "
+    "the input syntax, call Read installed RHEL System Role README for the role and observed host. "
     "Verify applicability against observed OS releases, repository requirements and live evidence. "
     "Cite the matching section, reference URL and snapshot in the handoff or PR."
 ) if WIKI_URL else ""
@@ -426,7 +470,8 @@ def run(problem):
             "read-only tools, identify the target host, and never modify a host."
         ),
         tools=[discover_linux_tools, call_linux_read_tool, inspect_lvm_capacity,
-               inspect_selinux_labels, list_state_files, search_state_files, read_state_file],
+               inspect_selinux_labels, list_state_files, search_state_files, read_state_file,
+               read_installed_role_readme],
         llm=_llm(),
         cache=False,
         verbose=crew_verbose(),
@@ -438,7 +483,7 @@ def run(problem):
             "You understand Ansible variable precedence and RHEL System Roles. "
             "Do not invent values. Distinguish drift from an intentional host override."
         ),
-        tools=[list_state_files, search_state_files, read_state_file, *WIKI_TOOLS],
+        tools=[list_state_files, search_state_files, read_state_file, read_installed_role_readme, *WIKI_TOOLS],
         llm=_llm(),
         verbose=crew_verbose(),
     )
@@ -449,7 +494,7 @@ def run(problem):
             "You never remediate hosts directly. Change the state repository through the "
             "PR tool, preserve unrelated content, and include evidence."
         ),
-        tools=[list_state_files, search_state_files, read_state_file, create_github_pull_request,
+        tools=[list_state_files, search_state_files, read_state_file, read_installed_role_readme, create_github_pull_request,
                *WIKI_TOOLS],
         llm=_llm(),
         verbose=crew_verbose(),
@@ -474,8 +519,8 @@ def run(problem):
             "For each host being investigated, call get_system_information or read /etc/os-release. "
             "Record its observed distribution and version with the host alias and tool used. "
             "If neither call yields a release, say it is unavailable. Do not infer it from the repository. "
-            "When a RHEL System Role is relevant, check for installed role documentation under "
-            "/usr/share/doc/rhel-system-roles and capture relevant input examples if readable. "
+            "When a RHEL System Role is relevant, use Read installed RHEL System Role README and "
+            "capture relevant input examples if readable. "
             "Investigate the reported subsystem; do not assume every incident is a kernel issue. "
             "For filesystem capacity, call Inspect LVM capacity on the target alias and "
             "combine it with disk usage and block devices to map the mount to its LV/VG. "
@@ -507,7 +552,8 @@ def run(problem):
             "Using the investigation and root-cause analysis, create a GitHub PR when the "
             "evidence supports a state-repository remediation. Read current files first, "
             "preserve unrelated content, and do not touch hosts. New roles and files are "
-            "allowed when justified by the issue." + WIKI_GUIDANCE
+            "allowed when justified by the issue. Submit all related full-file replacements in one PR tool call, "
+            "including reconciliation wiring and scoped desired state when both are needed." + WIKI_GUIDANCE
         ),
         expected_output=(
             "PR URL, changed files, exact proposed changes, evidence summary, "

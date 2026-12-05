@@ -66,6 +66,21 @@ def search(base_url, query, kind=""):
             return {"error": "Use the complete namespace.collection.component name"}
         snapshot, pages = catalog(base_url)
         section = f"{kind}: {name}"
+        if kind == "role":
+            readmes = []
+            for page_id, page in pages.items():
+                parts = page_id.split("/")
+                if (len(parts) != 4 or parts[0] != "roles" or parts[3] != name
+                        or (collection and parts[1] != collection)):
+                    continue
+                readmes.append({
+                    "page_id": page_id, "title": page.get("title") or page_id, "section": "",
+                    "version": parts[2], "reference_type": "role README",
+                    "excerpt": (page.get("content") or "")[:340].strip(),
+                    "url": base_url.rstrip("/") + "/" + urllib.parse.quote(page_id),
+                })
+            if readmes:
+                return {"snapshot": snapshot, "matches": readmes[:5]}
         matches = []
         for page_id, page in pages.items():
             if not page_id.startswith("collections/") or (collection and page_id != f"collections/{collection}"):
@@ -162,6 +177,15 @@ def read(base_url, page_id, section=""):
         )
         if heading is None and not (explicit_module or query.startswith("role: ")):
             heading = next((item for item in headings if query in item[2].casefold()), None)
+        if heading is None and page_id.startswith("roles/") and re.fullmatch(r"[a-z0-9]+(?:_[a-z0-9]+)+", query):
+            # Some upstream READMEs list variables within a shared section.
+            token = re.compile(rf"(?<!\w){re.escape(query)}(?!\w)", re.IGNORECASE)
+            number = next((i for i, line in enumerate(lines) if token.search(line)), None)
+            if number is not None:
+                end = next((i for i, _, _ in headings if i > number), len(lines))
+                return {**result, "matched_variable": query,
+                        "markdown": "".join(lines[number:end])[:MAX_SECTION],
+                        "truncated": sum(map(len, lines[number:end])) > MAX_SECTION}
         if heading is None:
             return {**result, "error": "Section not found",
                     "sections": [title for _, _, title in headings[:180]]}

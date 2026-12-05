@@ -106,13 +106,19 @@ def verify_wiki():
             query=f"redhat.rhel_system_roles.{component}", kind=kind,
         ))
         match, = response["matches"]
-        assert match["page_id"] == collection and match["section"] == f"{kind}: {component}"
-        page = json.loads(incident.read_wiki.run(page_id=collection, section=match["section"]))
-        assert page["section"] == match["section"] and marker in page["markdown"]
+        if kind == "role":
+            assert match["page_id"].startswith("roles/redhat.rhel_system_roles/")
+            assert match["page_id"].endswith(f"/{component}") and match["version"]
+            section = marker
+        else:
+            assert match["page_id"] == collection and match["section"] == f"{kind}: {component}"
+            section = match["section"]
+        page = json.loads(incident.read_wiki.run(page_id=match["page_id"], section=section))
+        assert marker in page["markdown"] and page["snapshot"] == response["snapshot"]
     ambiguous = json.loads(incident.read_wiki.run(page_id=collection, section="selinux"))
     assert ambiguous["sections"] == ["role: selinux", "module: selinux"]
     return {"enabled": True, "snapshot": snapshots.pop(), "roles_checked": 2,
-            "role_module_disambiguation": True}
+            "role_module_disambiguation": True, "versioned_readmes": True}
 
 
 def verify_selinux_labels():
@@ -151,6 +157,12 @@ def main():
         ))
         assert system.get("os_name") and system.get("os_version"), "No observed OS release"
         wiki_check = verify_wiki()
+        installed_readme = json.loads(incident.read_installed_role_readme.run(host="web-01", role="selinux"))
+        schema = incident.create_github_pull_request.args_schema.model_json_schema()
+        item = schema["properties"]["changes"]["items"]
+        if "$ref" in item:
+            item = schema["$defs"][item["$ref"].rsplit("/", 1)[-1]]
+        assert set(item["required"]) == {"path", "content"}, "PR tool does not expose a file list"
         selinux_check = verify_selinux_labels()
         # Exercise both production LLM constructors with native function tools.
         model_checks = [verify_model_tool_call(factory, entrypoint)
@@ -170,6 +182,8 @@ def main():
                           "model_reply": "READY", "model_tool_checks": model_checks,
                           "lvm_tool_checks": lvm_checks,
                           "wiki_check": wiki_check,
+                          "installed_role_readme_available": "markdown" in installed_readme,
+                          "multi_file_pr_schema": True,
                           "selinux_check": selinux_check,
                           "both_entrypoints_imported": True}))
 

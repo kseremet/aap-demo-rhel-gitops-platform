@@ -3,9 +3,12 @@
 import ast
 import json
 import os
+import re
+import urllib.parse
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
+from typing import TypedDict
 
 import pytest
 
@@ -31,12 +34,15 @@ def repository(tmp_path):
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     # Parse the production functions, dropping only CrewAI's registration wrapper.
     source = (ROOT / "roles/ai_control/templates/incident_agent.py.j2").read_text()
-    names = {"_state_path", "list_state_files", "search_state_files", "read_state_file"}
+    names = {"_state_path", "list_state_files", "search_state_files", "read_state_file", "_proposal_tree", "create_github_pull_request"}
     tree = ast.parse(source)
-    tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
+    tree.body = [node for node in tree.body if
+                 (isinstance(node, ast.FunctionDef) and node.name in names)
+                 or (isinstance(node, ast.ClassDef) and node.name == "ProposedFile")]
     for node in tree.body:
         node.decorator_list = []
-    namespace = {"STATE_REPO_PATH": repo, "Path": Path, "json": json, "os": os, "subprocess": subprocess}
+    namespace = {"STATE_REPO_PATH": repo, "Path": Path, "json": json, "os": os, "subprocess": subprocess,
+                 "re": re, "urllib": urllib, "TypedDict": TypedDict}
     exec(compile(tree, "repository-helpers", "exec"), namespace)
     namespace["list_state_files"].func = namespace["list_state_files"]
     return repo, SimpleNamespace(**namespace)
@@ -100,3 +106,42 @@ def test_agent_tool_registration():
             names = {n.id for n in tools.elts if isinstance(n, ast.Name)}
             if "read_state_file" in names:
                 assert {"list_state_files", "search_state_files"} <= names
+
+
+def test_multi_file_pr_commits_the_complete_batch_before_creating_branch(repository):
+    repo, tools = repository
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=test@example.com",
+                    "-c", "user.name=Test", "commit", "-qm", "baseline"], check=True)
+    rev = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    publish = tools.create_github_pull_request.__globals__
+    calls = []
+    responses = iter([{"object": {"sha": rev}}, {"tree": {"sha": "prior-tree"}},
+                      {"sha": "new-tree"}, {"sha": "new-commit"}, {},
+                      {"html_url": "https://github.example/project/pull/1"}])
+
+    def request(method, path, payload=None):
+        calls.append((method, path, payload))
+        return next(responses)
+
+    publish.update(STATE_REPO_BRANCH="main", PR_BRANCH_PREFIX="aiops/", AGENT_RUN_ID="test-run-123456",
+                   _github_repo=lambda: ("org", "state"), _github_request=request, _build_pr_body=str)
+    changes = [
+        {"path": "site.yml", "content": "- import_playbook: tasks/configure.yml\n"},
+        {"path": "host_vars/web-01/feature.yml", "content": "---\nexample: true\n"},
+    ]
+    report = json.loads(tools.create_github_pull_request(changes, "Update feature", "Evidence"))
+    assert report["paths"] == [change["path"] for change in changes]
+    assert [path.split("/repos/org/state")[1] for _, path, _ in calls] == [
+        "/git/ref/heads/main", f"/git/commits/{rev}", "/git/trees", "/git/commits", "/git/refs", "/pulls",
+    ]
+    assert calls[2][2] == {"base_tree": "prior-tree", "tree": [
+        {**change, "mode": "100644", "type": "blob"} for change in changes
+    ]}
+    assert calls[3][2]["parents"] == [rev]
+    assert calls[4][2]["sha"] == "new-commit"
+
+    # A rejected batch must leave the remote untouched.
+    for path in ("site.yml/child", ".git/config", "host_vars/../outside.yml", "site.yml"):
+        calls.clear()
+        result = tools.create_github_pull_request([changes[0], {"path": path, "content": "x"}], "Title", "Body")
+        assert result.startswith("REFUSED:") and not calls

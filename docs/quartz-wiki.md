@@ -5,6 +5,11 @@ build publishes Markdown under `wiki/` and `collections/`. Keep intake material
 in `custom/` until it has been ingested and reviewed. Each release has a snapshot
 ID derived from the published Markdown. Large collection references appear in
 linked sections in the browser. The agent tools read the original Markdown.
+The build also publishes the full READMEs from the installed
+`redhat.rhel_system_roles` collection under its manifest version. Install the
+certified collection in the platform checkout's `collections/` directory, or
+set `demo_quartz_roles_collection` to an existing collection directory containing
+`MANIFEST.json` and `roles/`.
 
 ## Publish from the Mac
 

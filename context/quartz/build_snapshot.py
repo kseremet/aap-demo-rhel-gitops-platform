@@ -52,7 +52,30 @@ def stage_page(path, data):
     return True
 
 
-def build_snapshot(wiki, quartz, context, service_host):
+def collection_readmes(source):
+    """Publish complete role READMEs with provenance from the installed manifest."""
+    info = json.loads((source / "MANIFEST.json").read_text())["collection_info"]
+    name = f"{info['namespace']}.{info['name']}"
+    version = info["version"]
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", name) or not re.fullmatch(r"\d+\.\d+\.\d+(?:[-.][\w.-]+)?", version):
+        raise ValueError("Invalid role collection name or version")
+    destination = Path("roles") / name / version
+    pages = {}
+    links = []
+    for readme in sorted((source / "roles").glob("*/README.md")):
+        role = readme.parent.name
+        title = f"{name}.{role} · {version}"
+        header = (f"---\ntitle: {json.dumps(title)}\n---\n\n"
+                  f"**Collection**: `{name}` **Version**: `{version}`\n\n"
+                  f"**Source**: Installed collection `roles/{role}/README.md`\n\n")
+        pages[destination / f"{role}.md"] = header.encode() + readme.read_bytes()
+        links.append(f"- [[{(destination / role).as_posix()}|{role}]]")
+    if not pages:
+        raise ValueError(f"No role READMEs in {name} {version}")
+    return pages, f"# {name} role READMEs · {version}\n\n" + "\n".join(links) + "\n"
+
+
+def build_snapshot(wiki, quartz, context, service_host, roles_collection=None):
     public = context / "public"
     content = context / "content"
     pages = {}
@@ -67,6 +90,11 @@ def build_snapshot(wiki, quartz, context, service_host):
 
     if Path("index.md") not in pages or not any(p.parts[0] == "collections" for p in pages):
         raise ValueError("The wiki snapshot must contain wiki/index.md and collection pages")
+    if roles_collection:
+        role_pages, index = collection_readmes(roles_collection)
+        pages.update(role_pages)
+        pages[Path("role-readmes.md")] = index.encode()
+        pages[Path("index.md")] += b"\n\n[[role-readmes|Versioned collection role READMEs]]\n"
 
     # Stage only rendered wiki and collection sources. Custom imports and ingest state
     # stay in the authoring checkout. Keep the Markdown bytes for exact YAML examples.
@@ -133,4 +161,5 @@ if __name__ == "__main__":
     for name in ("wiki", "quartz", "context"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--service-host", required=True)
+    parser.add_argument("--roles-collection", type=Path)
     build_snapshot(**vars(parser.parse_args()))

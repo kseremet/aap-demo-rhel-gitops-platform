@@ -61,3 +61,16 @@ def test_generic_search_prefers_exact_variable_over_topic_words(monkeypatch):
         PAGE: {"title": "Example", "content": "Set configure_options to manage features"},
     }))
     assert wiki.search(URL, "deployment role variables system configure_options")["matches"][0]["page_id"] == PAGE
+
+
+def test_versioned_readme_wins_and_inline_variable_is_retrievable(monkeypatch):
+    page_id = "roles/example.platform/1.2.3/configure"
+    markdown = "# configure\n\n## Role Variables\n\n* `configure_options`\n\n    Set the options.\n"
+    monkeypatch.setattr(wiki, "catalog", lambda _: ("snapshot", {
+        PAGE: {"content": MARKDOWN}, page_id: {"content": markdown},
+    }))
+    monkeypatch.setattr(wiki, "fetch", lambda *_: markdown.encode())
+    match, = wiki.search(URL, "example.platform.configure", "role")["matches"]
+    assert match["page_id"] == page_id and match["version"] == "1.2.3"
+    page = wiki.read(URL, page_id, "configure_options")
+    assert page["matched_variable"] == "configure_options" and "Set the options." in page["markdown"]

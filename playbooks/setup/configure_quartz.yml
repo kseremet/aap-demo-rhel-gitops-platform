@@ -76,6 +76,8 @@
               - "{{ _quartz_work.path }}/image"
               - --service-host
               - "{{ quartz_service_host }}"
+              - --roles-collection
+              - "{{ demo_quartz_roles_collection | default(playbook_dir ~ '/../../collections/ansible_collections/redhat/rhel_system_roles') }}"
           changed_when: true
 
         - name: Read the snapshot identifier from the generated site
