@@ -11,6 +11,10 @@ SUMMARY_MARKER = "<!-- aiops-issue-investigation "
 MAX_SUMMARY = 1100
 
 
+class IssueSummaryError(RuntimeError):
+    """GitHub could not publish the outcome to the issue."""
+
+
 def parse_event(value):
     match = re.fullmatch(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]{0,11})(?::([1-9][0-9]{0,19}))?", value)
     if not match:
@@ -114,4 +118,10 @@ def post_summary(request, context, run_id, findings, pr_url=""):
     if len(findings) > MAX_SUMMARY:
         findings = findings[:MAX_SUMMARY - 1].rstrip() + "…"
     body = f"{marker}\n### AI investigation\n\n{outcome}\n\n{findings}"
-    return request("POST", f"{context['issue_api']}/comments", {"body": body})
+    try:
+        return request("POST", f"{context['issue_api']}/comments", {"body": body})
+    except urllib.error.HTTPError as error:
+        message = f"GitHub rejected the issue summary (HTTP {error.code})."
+        if error.code == 403:
+            message += " Check Issues read and write permission on the CrewAI token for the configured state repository."
+        raise IssueSummaryError(message) from None

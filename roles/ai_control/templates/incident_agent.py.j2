@@ -25,7 +25,7 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 from crewai_tracing import crew_verbose, trace_run
 from crewai_guarded import DEFAULT_HOSTS, SCRIPT_TOOLS
-from crewai_issue import parse_event, post_summary, prepare_issue_run
+from crewai_issue import IssueSummaryError, parse_event, post_summary, prepare_issue_run
 from crewai_lvm import inspect_lvm
 from crewai_selinux import inspect_selinux
 from crewai_wiki import read, search, tool_result
@@ -678,19 +678,29 @@ def main():
         print("Skipped ineligible or already processed GitHub issue event.")
         return
     if context["existing_pr"]:
-        post_summary(_github_request, context, AGENT_RUN_ID,
-                     "Please continue reviewing the proposed change on the existing PR.", context["existing_pr"])
+        print(f"Continue the review on the existing PR: {context['existing_pr']}", flush=True)
+        try:
+            post_summary(_github_request, context, AGENT_RUN_ID,
+                         "Please continue reviewing the proposed change on the existing PR.", context["existing_pr"])
+        except IssueSummaryError as error:
+            parser.exit(1, f"{error}\n")
         return
     try:
         result = str(run(context["problem"], issue_summary=True))
     except Exception:
-        post_summary(_github_request, context, AGENT_RUN_ID,
-                     "The investigation job failed before it could complete. Check the job log for details.",
-                     CREATED_PR_URL)
+        try:
+            post_summary(_github_request, context, AGENT_RUN_ID,
+                         "The investigation job failed before it could complete. Check the job log for details.",
+                         CREATED_PR_URL)
+        except IssueSummaryError as error:
+            print(error, file=sys.stderr, flush=True)
         raise
     public_report = result.replace(LLM_API_KEY, "[REDACTED]").replace(GITHUB_TOKEN, "[REDACTED]")
-    post_summary(_github_request, context, AGENT_RUN_ID, public_report, CREATED_PR_URL)
-    print(result)
+    print(public_report, flush=True)
+    try:
+        post_summary(_github_request, context, AGENT_RUN_ID, public_report, CREATED_PR_URL)
+    except IssueSummaryError as error:
+        parser.exit(1, f"{error}\n")
 
 
 if __name__ == "__main__":

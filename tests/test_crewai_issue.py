@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 
@@ -96,3 +97,11 @@ def test_detects_only_matching_open_agent_pr():
                 "body": "Refs #16\n<!-- aiops-context:\n" + json.dumps({"issue_number": number}) + "\n-->"}
     github.pulls = [pr(160), pr(16)]
     assert github.prepare()["existing_pr"].endswith("/16")
+
+
+def test_rejected_issue_summary_reports_permission_failure():
+    def forbidden(*_):
+        raise HTTPError("https://api.github.com", 403, "Forbidden", {}, None)
+
+    with pytest.raises(module.IssueSummaryError, match="HTTP 403.*Issues read and write"):
+        module.post_summary(forbidden, {"comment_id": 701, "issue_api": ISSUE}, "run", "Completed.")
