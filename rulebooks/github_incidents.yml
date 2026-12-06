@@ -33,6 +33,7 @@
           organization: "{{ github_aap_organization }}"
           job_args:
             extra_vars:
+              ai_issue_event: "{{ event.payload.repository.full_name }}#{{ event.payload.issue.number }}"
               ai_incident_prompt: >-
                 Investigate GitHub issue #{{ event.payload.issue.number }}:
                 {{ event.payload.issue.title }}
@@ -99,3 +100,21 @@
           job_args:
             extra_vars:
               pr_review_event: "{{ event.payload }}"
+
+    - name: Launch AI investigation for an issue follow-up command
+      condition: >-
+        event.payload.action == "created"
+        and event.payload.issue is defined
+        and event.payload.issue.pull_request is not defined
+        and event.payload.issue.state == "open"
+        and event.payload.comment is defined
+        and event.payload.comment.user.type == "User"
+        and event.payload.comment.body is match("^/ai-followup( |$)")
+      action:
+        run_job_template:
+          name: JT - AI Incident Investigation
+          organization: "{{ github_aap_organization }}"
+          job_args:
+            extra_vars:
+              ai_issue_event: "{{ event.payload.repository.full_name }}#{{ event.payload.issue.number }}:{{ event.payload.comment.id }}"
+              ai_incident_prompt: Continue the GitHub issue investigation.

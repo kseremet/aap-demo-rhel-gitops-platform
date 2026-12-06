@@ -34,7 +34,8 @@ def repository(tmp_path):
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     # Parse the production functions, dropping only CrewAI's registration wrapper.
     source = (ROOT / "roles/ai_control/templates/incident_agent.py.j2").read_text()
-    names = {"_state_path", "list_state_files", "search_state_files", "read_state_file", "_proposal_tree", "create_github_pull_request"}
+    names = {"_state_path", "list_state_files", "search_state_files", "read_state_file", "_proposal_tree",
+             "create_github_pull_request", "find_role_documentation"}
     tree = ast.parse(source)
     tree.body = [node for node in tree.body if
                  (isinstance(node, ast.FunctionDef) and node.name in names)
@@ -124,6 +125,7 @@ def test_multi_file_pr_commits_the_complete_batch_before_creating_branch(reposit
         return next(responses)
 
     publish.update(STATE_REPO_BRANCH="main", PR_BRANCH_PREFIX="aiops/", AGENT_RUN_ID="test-run-123456",
+                   CREATED_PR_URL="",
                    _github_repo=lambda: ("org", "state"), _github_request=request, _build_pr_body=str)
     changes = [
         {"path": "site.yml", "content": "- import_playbook: tasks/configure.yml\n"},
@@ -142,6 +144,27 @@ def test_multi_file_pr_commits_the_complete_batch_before_creating_branch(reposit
 
     # A rejected batch must leave the remote untouched.
     for path in ("site.yml/child", ".git/config", "host_vars/../outside.yml", "site.yml"):
+        publish["CREATED_PR_URL"] = ""
         calls.clear()
         result = tools.create_github_pull_request([changes[0], {"path": path, "content": "x"}], "Title", "Body")
         assert result.startswith("REFUSED:") and not calls
+
+
+def test_role_lookup_reads_installed_docs_only_after_quartz_fails(repository):
+    _, tools = repository
+    lookup = tools.find_role_documentation.__globals__
+    calls = []
+    quartz = {"markdown": "Role example"}
+
+    def fallback(**_):
+        calls.append("installed")
+        return json.dumps({"markdown": "Installed example"})
+
+    lookup.update(WIKI_URL="http://wiki", tool_result=lambda fn, *args: json.dumps(fn(*args)),
+                  search=lambda *_: {"matches": [{"reference_type": "role README", "page_id": "role", "version": "1.2.3"}]},
+                  read=lambda *_: quartz, read_installed_role_readme=SimpleNamespace(run=fallback))
+    result = json.loads(tools.find_role_documentation("web-01", "storage", "storage_pools"))
+    assert result["source"] == "Quartz" and not calls
+    quartz = {"error": "Section not found"}
+    result = json.loads(tools.find_role_documentation("web-01", "storage", "storage_pools"))
+    assert result["source"] == "installed role README" and calls == ["installed"]

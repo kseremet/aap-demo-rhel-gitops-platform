@@ -14,6 +14,7 @@
     - {key: AI_LLM_MODEL, value: "{{ ai_control_llm_model }}"}
     - {key: AI_LLM_API, value: "{{ ai_control_llm_api }}"}
     - {key: AI_WIKI_URL, value: "{{ ai_control_wiki_url }}"}
+    - {key: AI_INCIDENT_LABEL, value: "{{ demo_eda_incident_label | default('ai-investigate') }}"}
     - {key: AI_DIAGNOSTIC_HOSTS, value: "{{ demo_ai_diagnostic_hosts | default(['web-01', 'web-02', 'db-01', 'app-01']) | join(',') }}"}
   # Preserve API credentials, provider, endpoint and MCP configuration.
   no_log: true
@@ -53,6 +54,15 @@
   ansible.builtin.copy:
     src: crewai_wiki.py
     dest: "{{ ai_control_app_path }}/crewai_wiki.py"
+    owner: "{{ ai_control_user }}"
+    group: "{{ ai_control_user }}"
+    mode: "0644"
+  tags: [ai_control, crewai]
+
+- name: Deploy the GitHub issue workflow helper
+  ansible.builtin.copy:
+    src: crewai_issue.py
+    dest: "{{ ai_control_app_path }}/crewai_issue.py"
     owner: "{{ ai_control_user }}"
     group: "{{ ai_control_user }}"
     mode: "0644"

@@ -62,6 +62,12 @@
         dest: "{{ _crewai_workdir.path }}/crewai_wiki.py"
         mode: "0600"
 
+    - name: Copy the GitHub issue workflow helper from the project
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../roles/ai_control/files/crewai_issue.py"
+        dest: "{{ _crewai_workdir.path }}/crewai_issue.py"
+        mode: "0600"
+
     - name: Copy the read-only integration verifier when requested
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../roles/ai_control/files/verify_crewai_ee.py"
@@ -115,7 +121,9 @@
       ansible.builtin.command:
         argv: >-
           {{ ['/opt/crewai/bin/python', _crewai_workdir.path ~ '/' ~ _script]
-             + ([ai_incident_prompt] if _crewai_workflow == 'incident'
+             + ([ai_incident_prompt]
+                + (['--issue-event', ai_issue_event] if ai_issue_event | default('') | trim else [])
+                if _crewai_workflow == 'incident'
                 else ['--event-file', _crewai_workdir.path ~ '/review-event.json']
                 if _crewai_workflow == 'review' else []) }}
         chdir: "{{ _crewai_workdir.path }}"
@@ -125,6 +133,7 @@
         HOME: "{{ _crewai_workdir.path }}"
         XDG_CACHE_HOME: "{{ _crewai_workdir.path }}/.cache"
         AI_MCP_MODE: container
+        AI_INCIDENT_LABEL: "{{ demo_eda_incident_label | default('ai-investigate') }}"
         AI_DIAGNOSTIC_HOSTS: "{{ demo_ai_diagnostic_hosts | default(['web-01', 'web-02', 'db-01', 'app-01']) | join(',') }}"
         LINUX_MCP_URL: "{{ demo_ai_mcp_url }}"
         AI_WIKI_URL: "{{ demo_ai_wiki_url | default('') }}"

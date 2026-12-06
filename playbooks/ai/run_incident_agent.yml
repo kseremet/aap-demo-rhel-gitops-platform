@@ -22,6 +22,7 @@
           set +a;
           /home/cloud-user/agentic-aiops/incident_agent.py
           {{ ai_incident_prompt | quote }}
+          {{ ('--issue-event ' ~ (ai_issue_event | quote)) if ai_issue_event | default('') | trim else '' }}
       args:
         executable: /bin/bash
       register: incident_agent_result

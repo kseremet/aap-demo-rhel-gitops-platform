@@ -24,6 +24,7 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 from crewai_tracing import crew_verbose, trace_run
 from crewai_guarded import DEFAULT_HOSTS, SCRIPT_TOOLS
+from crewai_issue import parse_event, post_summary, prepare_issue_run
 from crewai_lvm import inspect_lvm
 from crewai_selinux import inspect_selinux
 from crewai_wiki import read, search, tool_result
@@ -52,6 +53,7 @@ LLM_BASE_URL = os.environ.get("AI_LLM_BASE_URL", "https://api.openai.com/v1")
 LLM_API_KEY = os.environ.get("AI_LLM_API_KEY", "")
 AGENT_RUN_ID = str(uuid4())
 INCIDENT_PROBLEM = ""
+CREATED_PR_URL = ""
 DIAGNOSTIC_HOSTS = tuple(os.environ.get("AI_DIAGNOSTIC_HOSTS", ",".join(DEFAULT_HOSTS)).split(","))
 
 
@@ -374,6 +376,9 @@ def create_github_pull_request(
     Submit all related changes together. The GitHub commit contains every file,
     and the branch is created only after that commit has been assembled.
     """
+    global CREATED_PR_URL
+    if CREATED_PR_URL:
+        return json.dumps({"url": CREATED_PR_URL, "status": "already_opened"})
     revision = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=STATE_REPO_PATH, text=True,
     ).strip()
@@ -401,7 +406,8 @@ def create_github_pull_request(
     pr = _github_request("POST", f"{api}/pulls", {
         "title": pr_title, "head": branch, "base": STATE_REPO_BRANCH, "body": _build_pr_body(pr_body),
     })
-    return json.dumps({"url": pr["html_url"], "branch": branch,
+    CREATED_PR_URL = pr["html_url"]
+    return json.dumps({"url": CREATED_PR_URL, "branch": branch,
                        "paths": [entry["path"] for entry in changeset]})
 
 
@@ -435,6 +441,24 @@ def read_installed_role_readme(host: str, role: str) -> str:
         return json.dumps({"error": "Installed role README query failed", "host": host, "path": path})
 
 
+@tool("Find RHEL System Role documentation")
+def find_role_documentation(host: str, role: str, section: str = "") -> str:
+    """Read a RHEL System Role README or a named variable section, using Quartz first."""
+    name = role.removeprefix("redhat.rhel_system_roles.")
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name):
+        return json.dumps({"error": "Use a RHEL System Role name"})
+    if WIKI_URL:
+        result = json.loads(tool_result(search, WIKI_URL, f"redhat.rhel_system_roles.{name}", "role"))
+        for match in result.get("matches", []):
+            if match.get("reference_type") != "role README":
+                continue
+            page = json.loads(tool_result(read, WIKI_URL, match["page_id"], section))
+            if page.get("markdown") and not page.get("error"):
+                return json.dumps({**page, "source": "Quartz", "version": match["version"]})
+    fallback = json.loads(read_installed_role_readme.run(host=host, role=name))
+    return json.dumps({**fallback, "source": "installed role README"})
+
+
 WIKI_TOOLS = [search_wiki, read_wiki] if WIKI_URL else []
 WIKI_GUIDANCE = (
     " When selecting automation content, search by its short name or FQCN with kind='role' "
@@ -443,7 +467,7 @@ WIKI_GUIDANCE = (
     "with the same name does not document the role's inputs. Search exact variable names "
     "without kind for details and examples. Prefer the versioned role README. Read the variable "
     "heading or use the headings returned by read_wiki to find examples. If a wiki summary lacks "
-    "the input syntax, call Read installed RHEL System Role README for the role and observed host. "
+    "the input syntax, call Find RHEL System Role documentation for the exact variable section. "
     "Verify applicability against observed OS releases, repository requirements and live evidence. "
     "Cite the matching section, reference URL and snapshot in the handoff or PR."
 ) if WIKI_URL else ""
@@ -459,9 +483,10 @@ def _llm():
     )
 
 
-def run(problem):
-    global INCIDENT_PROBLEM
+def run(problem, issue_summary=False):
+    global INCIDENT_PROBLEM, CREATED_PR_URL
     INCIDENT_PROBLEM = problem
+    CREATED_PR_URL = ""
     investigator = Agent(
         role="RHEL Incident Investigator",
         goal="Collect direct, read-only evidence from the reported host using Linux MCP.",
@@ -471,7 +496,7 @@ def run(problem):
         ),
         tools=[discover_linux_tools, call_linux_read_tool, inspect_lvm_capacity,
                inspect_selinux_labels, list_state_files, search_state_files, read_state_file,
-               read_installed_role_readme],
+               find_role_documentation, *WIKI_TOOLS],
         llm=_llm(),
         cache=False,
         verbose=crew_verbose(),
@@ -483,7 +508,7 @@ def run(problem):
             "You understand Ansible variable precedence and RHEL System Roles. "
             "Do not invent values. Distinguish drift from an intentional host override."
         ),
-        tools=[list_state_files, search_state_files, read_state_file, read_installed_role_readme, *WIKI_TOOLS],
+        tools=[list_state_files, search_state_files, read_state_file, find_role_documentation, *WIKI_TOOLS],
         llm=_llm(),
         verbose=crew_verbose(),
     )
@@ -494,7 +519,7 @@ def run(problem):
             "You never remediate hosts directly. Change the state repository through the "
             "PR tool, preserve unrelated content, and include evidence."
         ),
-        tools=[list_state_files, search_state_files, read_state_file, read_installed_role_readme, create_github_pull_request,
+        tools=[list_state_files, search_state_files, read_state_file, find_role_documentation, create_github_pull_request,
                *WIKI_TOOLS],
         llm=_llm(),
         verbose=crew_verbose(),
@@ -519,8 +544,8 @@ def run(problem):
             "For each host being investigated, call get_system_information or read /etc/os-release. "
             "Record its observed distribution and version with the host alias and tool used. "
             "If neither call yields a release, say it is unavailable. Do not infer it from the repository. "
-            "When a RHEL System Role is relevant, use Read installed RHEL System Role README and "
-            "capture relevant input examples if readable. "
+            "When a RHEL System Role is relevant, find the versioned README in Quartz and "
+            "capture relevant input examples. Use Find RHEL System Role documentation for the exact section. "
             "Investigate the reported subsystem; do not assume every incident is a kernel issue. "
             "For filesystem capacity, call Inspect LVM capacity on the target alias and "
             "combine it with disk usage and block devices to map the mount to its LV/VG. "
@@ -563,8 +588,13 @@ def run(problem):
         context=[investigate, analyze],
     )
     report = Task(
-        description="Write the final incident report from the investigation, analysis, and PR result.",
-        expected_output="Problem, evidence, root cause, PR URL or no-action reason, and validation plan.",
+        description=(
+            "Write the final incident report from the investigation, analysis, and PR result."
+            + (" Write no more than 100 words of Markdown for the GitHub issue. State the key evidence, "
+               "why a PR was opened or withheld, and the next step. Omit raw tool output and credentials."
+               if issue_summary else "")
+        ),
+        expected_output="Problem, evidence, root cause, PR decision, and next step.",
         agent=reporter,
         context=[investigate, analyze, propose],
     )
@@ -582,12 +612,36 @@ def run(problem):
 def main():
     parser = argparse.ArgumentParser(description="Investigate a RHEL issue and propose a GitOps PR")
     parser.add_argument("problem", help="Incident description")
+    parser.add_argument("--issue-event", default="", help="owner/repo#issue with an optional :comment ID")
     args = parser.parse_args()
     if not LLM_API_KEY:
         parser.error("AI_LLM_API_KEY is not configured")
     if not GITHUB_TOKEN:
         parser.error("GITHUB_TOKEN is not configured")
-    print(run(args.problem))
+    if not args.issue_event:
+        print(run(args.problem))
+        return
+    context = prepare_issue_run(
+        _github_request, "/".join(_github_repo()), parse_event(args.issue_event),
+        os.environ.get("AI_INCIDENT_LABEL", "ai-investigate"), PR_BRANCH_PREFIX, STATE_REPO_BRANCH,
+    )
+    if context is None:
+        print("Skipped ineligible or already processed GitHub issue event.")
+        return
+    if context["existing_pr"]:
+        post_summary(_github_request, context, AGENT_RUN_ID,
+                     "Please continue reviewing the proposed change on the existing PR.", context["existing_pr"])
+        return
+    try:
+        result = str(run(context["problem"], issue_summary=True))
+    except Exception:
+        post_summary(_github_request, context, AGENT_RUN_ID,
+                     "The investigation job failed before it could complete. Check the job log for details.",
+                     CREATED_PR_URL)
+        raise
+    public_report = result.replace(LLM_API_KEY, "[REDACTED]").replace(GITHUB_TOKEN, "[REDACTED]")
+    post_summary(_github_request, context, AGENT_RUN_ID, public_report, CREATED_PR_URL)
+    print(result)
 
 
 if __name__ == "__main__":

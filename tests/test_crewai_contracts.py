@@ -34,15 +34,17 @@ def load(relative):
     "index,expected",
     [
         (0, "JT - AI Incident Investigation"),
-        (1, "JT - AI PR Review"),
+        (1, "JT - AI Incident Investigation"),
         (2, "JT - AI PR Review"),
         (3, "JT - AI PR Review"),
+        (4, "JT - AI PR Review"),
     ],
 )
 def test_issue_and_feedback_payloads_reach_the_correct_crewai_job(index, expected):
     loader, rulebooks = load("rulebooks/github_incidents.yml")
     event = {
-        "action": "opened" if index == 0 else "created",
+        "action": {0: "opened", 1: "labeled", 2: "submitted"}.get(index, "created"),
+        "repository": {"full_name": "example/state"},
         "issue": {
             "number": 71,
             "title": "web-01 kernel drift",
@@ -54,6 +56,9 @@ def test_issue_and_feedback_payloads_reach_the_correct_crewai_job(index, expecte
         "comment": {"body": "Please narrow the change to web-01."},
         "review": {"state": "changes_requested"},
     }
+    if index == 1:
+        event["label"] = {"name": "ai-investigate"}
+        event["issue"]["body"] = f"<!-- rhel-alert-episode:{'a' * 64} -->\n\nReported alert."
     rule = rulebooks[0]["rules"][index]
     action = Templar(
         loader=loader,
@@ -61,8 +66,9 @@ def test_issue_and_feedback_payloads_reach_the_correct_crewai_job(index, expecte
     ).template(rule["action"]["run_job_template"])
     assert action["name"] == expected
     extra = action["job_args"]["extra_vars"]
-    assert set(extra) == ({"ai_incident_prompt"} if index == 0 else {"pr_review_event"})
-    if index == 0:
+    assert set(extra) == ({"ai_incident_prompt", "ai_issue_event"} if index < 2 else {"pr_review_event"})
+    if index < 2:
+        assert extra["ai_issue_event"] == "example/state#71"
         assert "web-01 kernel drift" in extra["ai_incident_prompt"]
         assert "issues/71" in extra["ai_incident_prompt"]
         assert "Do not modify the host directly." in extra["ai_incident_prompt"]
@@ -72,12 +78,26 @@ def test_issue_and_feedback_payloads_reach_the_correct_crewai_job(index, expecte
 
 def test_feedback_filters_keep_approval_and_agent_comment_loop_guards():
     _, rules = load("rulebooks/github_incidents.yml")
-    assert 'review.state != "approved"' in rules[0]["rules"][1]["condition"]
-    for index in (2, 3):
+    assert 'review.state != "approved"' in rules[0]["rules"][2]["condition"]
+    for index in (3, 4):
         assert (
             'not regex("aiops-agent-review")' in rules[0]["rules"][index]["condition"]
         )
-    assert "aiops/.*" in rules[0]["rules"][1]["condition"]
+    assert "aiops/.*" in rules[0]["rules"][2]["condition"]
+
+
+def test_issue_followup_passes_identifiers_and_skips_pr_comments():
+    loader, rules = load("rulebooks/github_incidents.yml")
+    rule = rules[0]["rules"][-1]
+    assert 'event.payload.issue.pull_request is not defined' in rule["condition"]
+    assert 'match("^/ai-followup( |$)")' in rule["condition"]
+    event = {"repository": {"full_name": "example/state"},
+             "issue": {"number": 71}, "comment": {"id": 876}}
+    action = Templar(
+        loader=loader, variables={"event": {"payload": event}, "github_aap_organization": "Demo"},
+    ).template(rule["action"]["run_job_template"])
+    assert action["name"] == "JT - AI Incident Investigation"
+    assert action["job_args"]["extra_vars"]["ai_issue_event"] == "example/state#71:876"
 
 
 def test_casc_configures_only_the_crewai_path_and_retains_shared_objects():

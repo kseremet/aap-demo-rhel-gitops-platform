@@ -171,7 +171,7 @@ def run_review(event):
             "Linux MCP only for evidence. Never modify a host or create a second PR."
         ),
         tools=[read_pull_request_context, list_state_files, search_state_files, read_state_file,
-               *initial_agent.WIKI_TOOLS, initial_agent.read_installed_role_readme,
+               *initial_agent.WIKI_TOOLS, initial_agent.find_role_documentation,
                initial_agent.discover_linux_tools, call_linux_read_tool,
                initial_agent.inspect_selinux_labels, initial_agent.inspect_lvm_capacity],
         llm=_llm(),
@@ -187,7 +187,7 @@ def run_review(event):
         ),
         tools=[read_pull_request_context, list_state_files, search_state_files, read_state_file,
                update_pull_request_file, comment_on_pull_request,
-               initial_agent.read_installed_role_readme, *initial_agent.WIKI_TOOLS],
+               initial_agent.find_role_documentation, *initial_agent.WIKI_TOOLS],
         llm=_llm(),
         verbose=crew_verbose(),
     )

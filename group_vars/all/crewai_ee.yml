@@ -46,6 +46,7 @@ crewai_ee_execution_environments:
 crewai_ee_job_settings:
   demo_state_scm_url: "{{ demo_state_scm_url }}"
   demo_state_scm_branch: "{{ demo_state_scm_branch }}"
+  demo_eda_incident_label: "{{ demo_eda_incident_label | default('ai-investigate') }}"
   demo_ai_llm_provider: "{{ demo_ai_llm_provider | default('openai') }}"
   demo_ai_llm_model: "{{ demo_ai_llm_model | default('gpt-6-luna') }}"
   demo_ai_llm_api: "{{ demo_ai_llm_api | default('responses') }}"

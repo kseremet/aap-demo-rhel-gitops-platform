@@ -73,6 +73,7 @@ controller_templates:
     survey_enabled: true
   - name: JT - AI Incident Investigation
     description: Investigate an incident using CrewAI and propose a GitHub pull request.
+    allow_simultaneous: false
     organization: "{{ demo_organization_name }}"
     job_type: run
     inventory: "{{ demo_ai_inventory_name }}"
@@ -102,6 +103,16 @@ controller_templates:
             Investigate web-01 because net.core.somaxconn appears inconsistent
             with the web-server policy. Determine the root cause and propose a
             GitOps remediation pull request. Do not modify the host directly.
+          choices: ""
+          new_question: true
+        - question_name: GitHub issue event reference
+          question_description: Supplied by EDA for issue investigation and follow-up events.
+          type: text
+          variable: ai_issue_event
+          required: false
+          min: 0
+          max: 240
+          default: ""
           choices: ""
           new_question: true
   - name: JT - AI PR Review
@@ -144,7 +155,7 @@ eda_projects:
 
 eda_rulebook_activations:
   - name: GitHub AI Incident Issues
-    description: Launch the AI investigation job for labeled GitHub issues.
+    description: Launch AI investigation for labeled issues and authorized follow-up requests.
     organization: "{{ demo_organization_name }}"
     project: "{{ demo_eda_project_name }}"
     rulebook: github_incidents.yml
