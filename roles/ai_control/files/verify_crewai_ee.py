@@ -146,6 +146,14 @@ def main():
         assert listing["entries"], "The fresh repository checkout is empty"
         owner, repo = incident._github_repo()
         incident._github_request("GET", f"/repos/{owner}/{repo}")
+        pulls = incident._github_request("GET", f"/repos/{owner}/{repo}/pulls?state=all&per_page=1")
+        pr_lookup = {"available": bool(pulls)}
+        if pulls:
+            number = pulls[0]["number"]
+            pr = json.loads(incident.read_state_pull_request.run(number=number))
+            assert pr["number"] == number and pr["repository"] == f"{owner}/{repo}"
+            assert len(pr["files"]) <= 30 and sum(len(item["diff_excerpt"]) for item in pr["files"]) <= 16_000
+            pr_lookup.update(number=number, merged=pr["merged"], files=len(pr["files"]))
         catalog = incident.mcp_client.tools()
         observation = incident.call_linux_read_tool.run(
             tool_name="read_file",
@@ -182,6 +190,7 @@ def main():
         print(json.dumps({"verified": True, "run_id": run_id, "architecture": platform.machine(),
                           "uid": os.geteuid(), "state_revision": head,
                           "authenticated_github_read": True, "external_mcp_tools": len(catalog),
+                          "pr_lookup": pr_lookup,
                           "read_only_host": "web-01", "configured_model": incident.LLM_MODEL,
                           "observed_os_release": {"name": system["os_name"], "version": system["os_version"]},
                           "model_reply": "READY", "model_tool_checks": model_checks,

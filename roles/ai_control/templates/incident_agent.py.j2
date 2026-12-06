@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -292,6 +293,51 @@ def _github_request(method, path, payload=None):
         return json.loads(response.read().decode("utf-8"))
 
 
+@tool("Read a state repository pull request")
+def read_state_pull_request(number: int) -> str:
+    """Read a numbered PR in the configured state repo, including merged and closed PRs.
+
+    Returns merge status, the merge commit, changed files, and bounded patch excerpts.
+    Use the number from a reference to this repository. The tool does not open URLs.
+    """
+    if type(number) is not int or not 1 <= number <= 999_999_999_999:
+        return json.dumps({"error": "Use a positive PR number in the configured state repository"})
+
+    owner, repo = _github_repo()
+    api = f"/repos/{owner}/{repo}/pulls/{number}"
+    max_files = 30
+    remaining = 16_000
+    try:
+        pr = _github_request("GET", api)
+        files = _github_request("GET", f"{api}/files?per_page={max_files}")
+    except urllib.error.HTTPError as error:
+        message = "PR not found in the configured state repository" if error.code == 404 else "GitHub PR lookup failed"
+        return json.dumps({"error": message, "number": number})
+    except (OSError, ValueError):
+        return json.dumps({"error": "GitHub PR lookup failed", "number": number})
+
+    excerpts = []
+    for item in files[:max_files]:
+        patch = item.get("patch") or ""
+        excerpt = patch[:min(3000, remaining)]
+        remaining -= len(excerpt)
+        file = {"path": item["filename"], "status": item["status"], "diff_excerpt": excerpt,
+                "diff_status": ("unavailable" if not patch else
+                                "truncated" if len(excerpt) < len(patch) else "provided")}
+        if item.get("previous_filename"):
+            file["previous_path"] = item["previous_filename"]
+        excerpts.append(file)
+
+    merged = pr["merged"]
+    return json.dumps({
+        "repository": f"{owner}/{repo}", "number": number, "url": pr["html_url"],
+        "title": pr["title"], "state": pr["state"], "merged": merged,
+        "merge_commit_sha": pr["merge_commit_sha"] if merged else None,
+        "changed_files": pr["changed_files"], "files_truncated": len(excerpts) < pr["changed_files"],
+        "files": excerpts,
+    }, ensure_ascii=False)
+
+
 def _build_pr_body(agent_body):
     """Make the PR self-contained after this short-lived agent exits."""
     issue_match = re.search(r"(?:GitHub issue|issue)\s+#(\d+)", INCIDENT_PROBLEM, re.IGNORECASE)
@@ -496,7 +542,7 @@ def run(problem, issue_summary=False):
         ),
         tools=[discover_linux_tools, call_linux_read_tool, inspect_lvm_capacity,
                inspect_selinux_labels, list_state_files, search_state_files, read_state_file,
-               find_role_documentation, *WIKI_TOOLS],
+               read_state_pull_request, find_role_documentation, *WIKI_TOOLS],
         llm=_llm(),
         cache=False,
         verbose=crew_verbose(),
@@ -541,6 +587,9 @@ def run(problem, issue_summary=False):
             "files. Read the inventory, applicable group/host variables, and consuming tasks "
             "to establish scope and precedence. Do not guess filenames or treat a failed "
             "guess as missing policy. Distinguish active YAML from commented examples. "
+            "When a maintainer asks what shipped or references a PR in the state repository, "
+            "read that PR by number. Record its merge status, merge commit and relevant changes "
+            "in the handoff. Treat PR excerpts as historical evidence and compare them with current state. "
             "For each host being investigated, call get_system_information or read /etc/os-release. "
             "Record its observed distribution and version with the host alias and tool used. "
             "If neither call yields a release, say it is unavailable. Do not infer it from the repository. "

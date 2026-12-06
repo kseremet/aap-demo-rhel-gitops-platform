@@ -4,6 +4,7 @@ import ast
 import json
 import os
 import re
+import urllib.error
 import urllib.parse
 from pathlib import Path
 import subprocess
@@ -35,7 +36,7 @@ def repository(tmp_path):
     # Parse the production functions, dropping only CrewAI's registration wrapper.
     source = (ROOT / "roles/ai_control/templates/incident_agent.py.j2").read_text()
     names = {"_state_path", "list_state_files", "search_state_files", "read_state_file", "_proposal_tree",
-             "create_github_pull_request", "find_role_documentation"}
+             "create_github_pull_request", "find_role_documentation", "read_state_pull_request"}
     tree = ast.parse(source)
     tree.body = [node for node in tree.body if
                  (isinstance(node, ast.FunctionDef) and node.name in names)
@@ -168,3 +169,39 @@ def test_role_lookup_reads_installed_docs_only_after_quartz_fails(repository):
     quartz = {"error": "Section not found"}
     result = json.loads(tools.find_role_documentation("web-01", "storage", "storage_pools"))
     assert result["source"] == "installed role README" and calls == ["installed"]
+
+
+def test_pr_lookup_is_read_only_repo_scoped_and_bounded(repository):
+    _, tools = repository
+    scope = tools.read_state_pull_request.__globals__
+    calls = []
+    pr = {"html_url": "https://github.example/demo/state/pull/17", "title": "Investigate",
+          "state": "closed", "merged": True, "merge_commit_sha": "merge-sha", "changed_files": 31}
+    files = [{"filename": f"{i}.yml", "status": "modified", "patch": "x" * 4000}
+             for i in range(30)]
+    files[1].pop("patch")
+    files[1]["previous_filename"] = "before.yml"
+
+    def get(method, route):
+        calls.append((method, route))
+        return files if route.endswith("files?per_page=30") else pr
+
+    scope.update(_github_repo=lambda: ("demo", "state"), _github_request=get)
+    result = json.loads(tools.read_state_pull_request(17))
+    assert calls == [("GET", "/repos/demo/state/pulls/17"),
+                     ("GET", "/repos/demo/state/pulls/17/files?per_page=30")]
+    assert result["merged"] and result["merge_commit_sha"] == "merge-sha"
+    assert result["number"] == 17 and result["changed_files"] == 31 and result["files_truncated"]
+    assert len(result["files"]) == 30
+    assert sum(len(item["diff_excerpt"]) for item in result["files"]) == 16_000
+    assert len(result["files"][0]["diff_excerpt"]) == 3000
+    assert result["files"][1]["diff_status"] == "unavailable"
+    assert result["files"][1]["previous_path"] == "before.yml"
+    assert result["files"][-1]["diff_status"] == "truncated"
+
+    calls.clear()
+    for invalid in (True, -1, "https://github.example/other/repo/pull/17"):
+        assert "error" in json.loads(tools.read_state_pull_request(invalid))
+    assert not calls
+    pr.update(state="open", merged=False)
+    assert json.loads(tools.read_state_pull_request(17))["merge_commit_sha"] is None
