@@ -274,6 +274,27 @@ def _github_repo():
     return parts[-2], parts[-1].removesuffix(".git")
 
 
+def _repository_guidance():
+    """Read the maintainer's root guidance from the checked-out Git revision."""
+    git = ["git", "-C", str(STATE_REPO_PATH)]
+    entry = subprocess.check_output([*git, "ls-tree", "HEAD", "--", "AGENTS.md"], text=True)
+    if not entry.startswith(("100644 blob ", "100755 blob ")):
+        return ""
+    ref = "HEAD:AGENTS.md"
+    size = int(subprocess.check_output([*git, "cat-file", "-s", ref], text=True))
+    if size > 16 * 1024:
+        raise ValueError("Keep the state repository's AGENTS.md within 16 KiB")
+    guide = subprocess.check_output([*git, "cat-file", "blob", ref], encoding="utf-8").strip()
+    if not guide:
+        return ""
+    return (
+        "\n\nState repository conventions from the checked-out AGENTS.md. "
+        "Follow these requirements even when a smaller diff could work. "
+        "Keep the workflow's read-only host access and publication constraints.\n\n"
+        f"{guide}\n\n"
+    )
+
+
 def _github_request(method, path, payload=None):
     if not GITHUB_TOKEN:
         raise RuntimeError("GITHUB_TOKEN is not configured")
@@ -533,6 +554,7 @@ def run(problem, issue_summary=False):
     global INCIDENT_PROBLEM, CREATED_PR_URL
     INCIDENT_PROBLEM = problem
     CREATED_PR_URL = ""
+    repository_guidance = _repository_guidance()
     investigator = Agent(
         role="RHEL Incident Investigator",
         goal="Collect direct, read-only evidence from the reported host using Linux MCP.",
@@ -615,7 +637,7 @@ def run(problem, issue_summary=False):
         description=(
             "Using the investigation evidence, determine the root cause. Explain variable "
             "precedence and identify the smallest correct state-repository change. If evidence "
-            "is insufficient, stop and say so." + WIKI_GUIDANCE
+            "is insufficient, stop and say so." + repository_guidance + WIKI_GUIDANCE
         ),
         expected_output="Root cause, evidence, observed OS release, role or module reference, target file, proposed values, and confidence.",
         agent=analyst,
@@ -627,7 +649,8 @@ def run(problem, issue_summary=False):
             "evidence supports a state-repository remediation. Read current files first, "
             "preserve unrelated content, and do not touch hosts. New roles and files are "
             "allowed when justified by the issue. Submit all related full-file replacements in one PR tool call, "
-            "including reconciliation wiring and scoped desired state when both are needed." + WIKI_GUIDANCE
+            "including reconciliation wiring and scoped desired state when both are needed."
+            + repository_guidance + WIKI_GUIDANCE
         ),
         expected_output=(
             "PR URL, changed files, exact proposed changes, evidence summary, "

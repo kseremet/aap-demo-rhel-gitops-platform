@@ -1,6 +1,7 @@
 """Exercise the actual template's repository helpers without LLM/network access."""
 
 import ast
+from contextlib import nullcontext
 import json
 import os
 import re
@@ -36,6 +37,7 @@ def repository(tmp_path):
     # Parse the production functions, dropping only CrewAI's registration wrapper.
     source = (ROOT / "roles/ai_control/templates/incident_agent.py.j2").read_text()
     names = {"_state_path", "list_state_files", "search_state_files", "read_state_file", "_proposal_tree",
+             "_repository_guidance", "run",
              "create_github_pull_request", "find_role_documentation", "read_state_pull_request"}
     tree = ast.parse(source)
     tree.body = [node for node in tree.body if
@@ -48,6 +50,29 @@ def repository(tmp_path):
     exec(compile(tree, "repository-helpers", "exec"), namespace)
     namespace["list_state_files"].func = namespace["list_state_files"]
     return repo, SimpleNamespace(**namespace)
+
+
+def test_committed_guidance_reaches_analyst_and_pr_author(repository):
+    repo, tools = repository
+    guide = repo / "AGENTS.md"
+    guide.write_text("Baseline -> group -> host. Merge inputs in tasks/prepare_vars.yml.\n")
+    subprocess.run(["git", "-C", str(repo), "add", "AGENTS.md"], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=test@example.com",
+                    "-c", "user.name=Test", "commit", "-qm", "trusted guide"], check=True)
+    guide.write_text("Uncommitted override")
+    task_globals = tools.run.__globals__
+    task_globals.update(Agent=SimpleNamespace, Task=SimpleNamespace, _llm=lambda: None,
+                        crew_verbose=lambda: False, trace_run=lambda *args: nullcontext(),
+                        discover_linux_tools=None, call_linux_read_tool=None,
+                        inspect_lvm_capacity=None, inspect_selinux_labels=None,
+                        WIKI_GUIDANCE="", WIKI_TOOLS=[], Process=SimpleNamespace(sequential="sequential"),
+                        AGENT_RUN_ID="test-run", Crew=lambda **kw: SimpleNamespace(kickoff=lambda: kw["tasks"]))
+
+    tasks = tools.run("Test issue")
+    for task in tasks[1:3]:
+        assert "Baseline -> group -> host. Merge inputs in tasks/prepare_vars.yml." in task.description
+        assert "Uncommitted override" not in task.description
+    assert "State repository conventions" not in tasks[0].description
 
 
 def test_root_and_directories_are_navigable(repository):
